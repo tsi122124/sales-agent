@@ -14,6 +14,8 @@ Before each try, in order:
    per-call limit, and spend plus calls in flight plus this worst case must stay under the
    run, day and total limits. A refused paid model falls through to a free one.
 5. The loop guard. One event may make at most max_model_calls_per_event calls.
+6. The event's deadline. Each try's timeout is cut to the time left, and no try starts with
+   under MIN_TRY_S left, so a fallback never runs past the moment the event must be answered.
 
 Every try, sent, refused or failed, is appended to workdir/model_calls.jsonl with run, event,
 agent, model, tokens, cost and where the cost came from, never the prompt, because prompts
@@ -43,6 +45,7 @@ BREAKER_FILE = ROOT / "workdir" / "breakers.json"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 CALL_TIMEOUT_S = 25.0
+MIN_TRY_S = 5.0  # a try with less time than this left would be cut off, and a paid one wasted
 CHARS_PER_TOKEN = 3  # real tokenizers average about 4 for English; 3 overestimates, the safe side
 
 
@@ -89,7 +92,7 @@ class Sent:
     charged_usd: float | None
 
 
-Send = Callable[[Model, str, str, str, int], Awaitable[Sent]]
+Send = Callable[[Model, str, str, str, int, float], Awaitable[Sent]]
 
 
 def parse_json(text: str) -> dict[str, Any]:
@@ -244,8 +247,16 @@ class ModelGateway:
     # --- one call ---------------------------------------------------------------------------
 
     async def complete_json(
-        self, run: Run, agent: str, system: str, user: str, max_tokens: int | None = None, event_id: str = ""
+        self,
+        run: Run,
+        agent: str,
+        system: str,
+        user: str,
+        max_tokens: int | None = None,
+        event_id: str = "",
+        deadline: float | None = None,
     ) -> Reply:
+        """deadline is a time.monotonic() value: the latest moment a reply is still useful."""
         cap = max_tokens or self.routing.max_output_tokens
         if event_id:
             event_key = f"{run.run_id}|{event_id}"
@@ -260,6 +271,10 @@ class ModelGateway:
             base = {"run": run.run_id, "event": event_id, "agent": agent, "model": name}
             if run.halted():
                 raise ModelRefused("the owner stopped the agent")
+            time_left = CALL_TIMEOUT_S if deadline is None else deadline - time.monotonic()
+            if time_left < MIN_TRY_S:
+                refusals.append(f"{name}: not enough time left before the event's deadline")
+                break
             model = self.routing.models.get(name)
             if model is None:
                 refusals.append(f"{name}: no listed price")
@@ -285,7 +300,7 @@ class ModelGateway:
                 self._reserved_by_run[run.run_id] = self._reserved_by_run.get(run.run_id, 0.0) + worst
             started = time.monotonic()
             try:
-                sent = await self.send(model, key, system, user, cap)
+                sent = await self.send(model, key, system, user, cap, min(CALL_TIMEOUT_S, time_left))
             except (httpx.HTTPError, ValueError, KeyError, IndexError) as error:
                 tried.append(f"{name}: {type(error).__name__}")
                 self.breakers.failure(name)
@@ -326,9 +341,9 @@ class ModelGateway:
         raise ModelRefused("; ".join(refusals) or "no route")
 
 
-async def send_http(model: Model, key: str, system: str, user: str, max_tokens: int) -> Sent:
+async def send_http(model: Model, key: str, system: str, user: str, max_tokens: int, timeout_s: float) -> Sent:
     """Send one JSON-mode request to the model's provider."""
-    async with httpx.AsyncClient(timeout=CALL_TIMEOUT_S) as http:
+    async with httpx.AsyncClient(timeout=timeout_s) as http:
         if model.provider == "gemini":
             response = await http.post(
                 GEMINI_URL.format(model=model.name),

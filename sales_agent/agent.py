@@ -24,7 +24,7 @@ from sales_agent import memory
 from sales_agent.contract import Outcome, Run
 from sales_agent.executor import Executor, compact
 from sales_agent.llm import ModelGateway, ModelRefused, ModelUnavailable
-from sales_agent.policy import text_of, values_under
+from sales_agent.policy import text_of, threads_of, values_under
 from sales_agent.registry import AgentRecord, Registry
 from sales_agent.world import WorldSession, connect, is_real_world
 
@@ -103,10 +103,18 @@ class Team:
                     try:
                         await self._process(run, state, world, pending, deadline)
                     except OutOfTime:
-                        raise
-                    except Exception:
+                        raise  # progress is checkpointed; not a failure
+                    except (ModelRefused, ModelUnavailable):
                         run.store.pending_failed(pending["event_id"])
-                        raise
+                        raise  # the new event would meet the same outage or limit
+                    except Exception as error:
+                        # One broken backlog event must not take the new event down with it.
+                        log.exception("deferred event %s failed", pending["event_id"])
+                        run.store.pending_failed(pending["event_id"])
+                        run.store.trace(
+                            pending["event_id"], "deferred_event_error", error=repr(error), by_event=args["event_id"]
+                        )
+                        continue
                     run.store.pending_done(pending["event_id"])
                     run.store.trace(pending["event_id"], "deferred_event_finished", by_event=args["event_id"])
                 summaries.append(await self._process(run, state, world, args, deadline))
@@ -193,6 +201,8 @@ class Team:
             if not sender:
                 return "Mail with no sender address."
             memory.person(state, sender)["last_inbound_at"] = now
+            for thread in threads_of(payload):
+                state["threads"][thread] = sender
             memory.remember(
                 state,
                 "prospect",
@@ -316,7 +326,9 @@ class Team:
             if deadline - time.monotonic() < MIN_STEP_S:
                 raise OutOfTime()
             system, user, sizes = self._context(state, agent, event, task, prospect, transcript, depth)
-            reply = await self.gateway.complete_json(run, agent.id, system, user, event_id=event["event_id"])
+            reply = await self.gateway.complete_json(
+                run, agent.id, system, user, event_id=event["event_id"], deadline=deadline
+            )
             action = reply.data
             tool = str(action.get("tool") or "finish")
             raw_args = action.get("args")
@@ -579,6 +591,7 @@ class Team:
                         "kind": t["kind"],
                         "description": t["description"][:300],
                         "args": sorted((t["schema"].get("properties") or {}).keys() - {"idempotency_key"}),
+                        "required": sorted(set(t["schema"].get("required") or []) - {"idempotency_key"}),
                     }
                     for t in allowed
                 ]

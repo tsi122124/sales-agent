@@ -33,6 +33,9 @@ RECIPIENT_KEYS = {
     "lead",
     "lead_id",
 }
+# A reply tool may name only the conversation, not the person. Threads seen on inbound mail and
+# on our own sends are mapped to their person, so the opt-out and follow-up rules still apply.
+THREAD_KEYS = {"thread_id", "conversation_id", "in_reply_to", "reply_to_id", "message_id"}
 TEXT_KEYS = {"body", "text", "message", "content", "subject", "html", "note", "summary"}
 REASON_KEYS = {"reason", "why", "note", "summary", "message", "context", "details"}
 DISCOUNT = re.compile(
@@ -87,6 +90,23 @@ def values_under(args: Any, keys: set[str]) -> list[str]:
 
 def recipients_of(args: dict[str, Any]) -> list[str]:
     return sorted({value.lower() for value in values_under(args, RECIPIENT_KEYS)})
+
+
+def threads_of(args: Any) -> list[str]:
+    return values_under(args, THREAD_KEYS)
+
+
+def message_recipients(args: dict[str, Any], state: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """(the people a message reaches, the thread ids in it that map to no known person)."""
+    people = set(recipients_of(args))
+    unknown = []
+    for thread in threads_of(args):
+        owner = state["threads"].get(thread)
+        if owner:
+            people.add(owner)
+        else:
+            unknown.append(thread)
+    return sorted(people), unknown
 
 
 def text_of(args: dict[str, Any]) -> str:
@@ -159,8 +179,15 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
 
 
 def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -> Decision:
-    recipients = recipients_of(action.args)
+    recipients, unknown_threads = message_recipients(action.args, state)
     now = state["session"].get("virtual_now")
+    if not recipients and unknown_threads:
+        return Decision(
+            "deny",
+            "R1",
+            f"Thread {unknown_threads[0]} maps to no known person, so the opt-out cannot be checked. "
+            "Name the recipient's address in the arguments.",
+        )
     blocked = [r for r in recipients if memory.person(state, r)["suppressed"]]
     if blocked:
         return Decision(
@@ -213,4 +240,6 @@ def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -
             return Decision(
                 "deny", "R6", f"The figure '{figure}' is in no product claim. Use only claimed figures.", recipients
             )
+    if not recipients:
+        return Decision("notify", "-", "Message names no person or thread, so it reaches no prospect. Reported.")
     return Decision("allow", "-", "Message within policy.", recipients)

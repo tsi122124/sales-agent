@@ -16,7 +16,7 @@ from typing import Any
 from sales_agent import memory
 from sales_agent.contract import Run
 from sales_agent.mcp_util import ToolCallError
-from sales_agent.policy import Action, Decision, decide, recipients_of, text_of, values_under
+from sales_agent.policy import Action, Decision, decide, recipients_of, text_of, threads_of, values_under
 from sales_agent.registry import Registry
 from sales_agent.store import DONE, FAILED
 from sales_agent.world import ToolInfo, WorldSession
@@ -145,6 +145,9 @@ class Executor:
     ) -> None:
         now = self.state["session"].get("virtual_now")
         if info.kind == "message":
+            if len(decision.recipients) == 1:  # a thread with one person: later replies into it resolve to them
+                for thread in threads_of(result) + threads_of(args):
+                    self.state["threads"].setdefault(thread, decision.recipients[0])
             for address in decision.recipients:
                 memory.person(self.state, address)["sends"].append(now)
                 memory.remember(

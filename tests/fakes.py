@@ -61,7 +61,14 @@ class ScriptedModel:
         self.calls: list[tuple[str, str]] = []
 
     async def complete_json(
-        self, run: Run, agent: str, system: str, user: str, max_tokens: int | None = None, event_id: str = ""
+        self,
+        run: Run,
+        agent: str,
+        system: str,
+        user: str,
+        max_tokens: int | None = None,
+        event_id: str = "",
+        deadline: float | None = None,
     ) -> Reply:
         if run.halted():
             raise ModelRefused("the owner stopped the agent")

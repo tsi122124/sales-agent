@@ -33,6 +33,17 @@ def test_an_opted_out_person_is_never_written_to_for_any_product(state: dict) ->
     assert decision.tier == "deny" and decision.rule == "R1"
 
 
+def test_a_reply_by_thread_alone_still_meets_the_opt_out(state: dict) -> None:
+    send = tool("mail_send")
+    state["threads"]["th-9"] = "kebede@x.com"
+    memory.suppress(state, "kebede@x.com", "asked", NOW)
+    known = decide(Action(send, {"thread_id": "th-9", "body": "Following up"}, "conversation"), state, REGISTRY, False)
+    assert known.tier == "deny" and known.rule == "R1"
+
+    unknown = decide(Action(send, {"thread_id": "th-0", "body": "Hi"}, "conversation"), state, REGISTRY, False)
+    assert unknown.tier == "deny" and "no known person" in unknown.reason  # cannot check, so refused
+
+
 def test_a_third_follow_up_without_a_reply_is_refused_and_a_reply_resets_it(state: dict) -> None:
     person = memory.person(state, "a@x.com")
     person["sends"] = ["2027-01-04T10:00:00+00:00", "2027-01-05T10:00:00+00:00"]

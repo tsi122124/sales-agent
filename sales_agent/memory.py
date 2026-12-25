@@ -29,6 +29,7 @@ def empty_state() -> dict[str, Any]:
         "tools": [],
         "owner": {"approved_prices": [], "notes": []},
         "people": {},
+        "threads": {},  # thread or message id -> the person's address
         "approvals_requested": {},
         "approvals": {},
         "memory": {"prospect": {}, "system": [], "business": []},

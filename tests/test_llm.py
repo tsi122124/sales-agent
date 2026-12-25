@@ -1,6 +1,7 @@
 """The model gateway's routing, circuit breaker and cost guard, with a fake provider and clock."""
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -25,9 +26,11 @@ class FakeProvider:
         self.failing = set(failing or ())
         self.charged = charged
         self.sent: list[str] = []
+        self.timeouts: list[float] = []
 
-    async def __call__(self, model: Any, key: str, system: str, user: str, max_tokens: int) -> Sent:
+    async def __call__(self, model: Any, key: str, system: str, user: str, max_tokens: int, timeout_s: float) -> Sent:
         self.sent.append(model.name)
+        self.timeouts.append(timeout_s)
         if model.name in self.failing:
             raise httpx.HTTPStatusError("503", request=httpx.Request("POST", "x"), response=httpx.Response(503))
         charged = self.charged if model.provider == "openrouter" else None
@@ -160,3 +163,14 @@ async def test_the_lead_falls_back_to_the_stronger_paid_model_before_the_free_on
     provider = FakeProvider(failing={"deepseek/deepseek-v4.1-flash"})
     reply = await gateway(tmp_path, provider).complete_json(run, "lead", "s", "u")
     assert reply.model == "openai/gpt-6.1-terra"
+
+
+async def test_a_try_never_outlives_the_events_deadline(tmp_path: Path, run: Run) -> None:
+    provider = FakeProvider()
+    gw = gateway(tmp_path, provider)
+    await gw.complete_json(run, "conversation", "s", "u", deadline=time.monotonic() + 10)
+    assert provider.timeouts[0] <= 10  # cut from the 25 s default to the time left
+
+    with pytest.raises(ModelRefused):  # too little time left: nothing is sent, nothing is spent
+        await gw.complete_json(run, "conversation", "s", "u", deadline=time.monotonic() + 2)
+    assert len(provider.sent) == 1
