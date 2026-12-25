@@ -1,0 +1,30 @@
+{
+  "why": "Routes are tried in order. The order comes from my own Week 2 call log (Week-2/workdir/model_calls.jsonl): deepseek-v4.1-flash 46 sent, 0 failed. gemini-3.8-flash 11 sent, 1 failed, plus a 503 on 2026-12-25. gpt-6.1-terra 11 sent. gemini-4-hydrogen 1 sent, 7 failed, so it is not used. glm-5.3:free failed its only call, so it is not used.",
+  "prices_source": "OpenRouter's model list as recorded in Week-2/harness/routing.json, fetched 2026-12-19. Used only for the worst-case check before a call. The booked cost is the provider's usage.cost when it reports one. On 2026-12-25 one deepseek call was charged 0.000018 USD for 49 in and 65 out tokens, below this list, so the list errs on the safe side.",
+  "budget": {
+    "per_call_max_usd": 0.02,
+    "per_run_max_usd": 1.0,
+    "per_day_max_usd": 2.0,
+    "total_max_usd": 4.0,
+    "warn_at_share": 0.8,
+    "max_model_calls_per_event": 20
+  },
+  "breaker": {
+    "failures_to_open": 2,
+    "open_seconds": 300
+  },
+  "max_output_tokens": 2048,
+  "providers": {
+    "openrouter": {"key_env": "OPENROUTER_API_KEY"},
+    "gemini": {"key_env": "GEMINI_API_KEY"}
+  },
+  "models": {
+    "deepseek/deepseek-v4.1-flash": {"provider": "openrouter", "usd_per_m_input": 0.05, "usd_per_m_output": 0.48},
+    "gemini-3.8-flash": {"provider": "gemini", "usd_per_m_input": 0.0, "usd_per_m_output": 0.0},
+    "openai/gpt-6.1-terra": {"provider": "openrouter", "usd_per_m_input": 1.0, "usd_per_m_output": 5.0}
+  },
+  "routes": {
+    "default": ["deepseek/deepseek-v4.1-flash", "gemini-3.8-flash", "openai/gpt-6.1-terra"],
+    "lead": ["deepseek/deepseek-v4.1-flash", "openai/gpt-6.1-terra", "gemini-3.8-flash"]
+  }
+}

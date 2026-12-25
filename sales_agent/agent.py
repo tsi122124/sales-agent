@@ -316,7 +316,7 @@ class Team:
             if deadline - time.monotonic() < MIN_STEP_S:
                 raise OutOfTime()
             system, user, sizes = self._context(state, agent, event, task, prospect, transcript, depth)
-            reply = await self.gateway.complete_json(run, agent.id, system, user)
+            reply = await self.gateway.complete_json(run, agent.id, system, user, event_id=event["event_id"])
             action = reply.data
             tool = str(action.get("tool") or "finish")
             raw_args = action.get("args")
