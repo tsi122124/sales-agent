@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -84,7 +84,7 @@ PROCESS_ID = uuid.uuid4().hex
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 @dataclass(frozen=True)
@@ -124,7 +124,8 @@ class Store:
         with self._lock:
             cursor = self._db.execute(
                 "INSERT OR IGNORE INTO sessions (run_id, args, answer, created_at) VALUES (?, ?, ?, ?)",
-                (run_id, json.dumps(args), json.dumps(answer), _now()))
+                (run_id, json.dumps(args), json.dumps(answer), _now()),
+            )
             row = self._db.execute("SELECT answer FROM sessions WHERE run_id = ?", (run_id,)).fetchone()
         return json.loads(row["answer"]), cursor.rowcount == 1
 
@@ -137,26 +138,32 @@ class Store:
 
     def claim_event(self, event_id: str, kind: str) -> Claim:
         with self._lock:
-            row = self._db.execute("SELECT state, claimed_by, answer FROM events WHERE event_id = ?",
-                                   (event_id,)).fetchone()
+            row = self._db.execute(
+                "SELECT state, claimed_by, answer FROM events WHERE event_id = ?", (event_id,)
+            ).fetchone()
             if row is None:
                 self._db.execute(
                     "INSERT INTO events (event_id, kind, state, claimed_by, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)", (event_id, kind, IN_PROGRESS, PROCESS_ID, _now(), _now()))
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (event_id, kind, IN_PROGRESS, PROCESS_ID, _now(), _now()),
+                )
                 return Claim("new")
             if row["state"] == DONE:
                 return Claim("done", json.loads(row["answer"]))
             if row["claimed_by"] == PROCESS_ID:
                 return Claim("busy")
             # Left in progress by a crashed process: take it over. The outbox keeps its writes safe.
-            self._db.execute("UPDATE events SET claimed_by = ?, updated_at = ? WHERE event_id = ?",
-                             (PROCESS_ID, _now(), event_id))
+            self._db.execute(
+                "UPDATE events SET claimed_by = ?, updated_at = ? WHERE event_id = ?", (PROCESS_ID, _now(), event_id)
+            )
             return Claim("new")
 
     def finish_event(self, event_id: str, answer: dict[str, Any]) -> None:
         with self._lock:
-            self._db.execute("UPDATE events SET state = ?, answer = ?, updated_at = ? WHERE event_id = ?",
-                             (DONE, json.dumps(answer), _now(), event_id))
+            self._db.execute(
+                "UPDATE events SET state = ?, answer = ?, updated_at = ? WHERE event_id = ?",
+                (DONE, json.dumps(answer), _now(), event_id),
+            )
 
     def release_event(self, event_id: str) -> None:
         """Forget an unfinished claim, so Sim Hours' retry can do the work."""
@@ -165,8 +172,9 @@ class Store:
 
     def in_flight_events(self) -> list[str]:
         with self._lock:
-            rows = self._db.execute("SELECT event_id FROM events WHERE state = ? ORDER BY created_at",
-                                    (IN_PROGRESS,)).fetchall()
+            rows = self._db.execute(
+                "SELECT event_id FROM events WHERE state = ? ORDER BY created_at", (IN_PROGRESS,)
+            ).fetchall()
         return [row["event_id"] for row in rows]
 
     # --- deferred events -------------------------------------------------------------------
@@ -174,14 +182,17 @@ class Store:
     def defer_event(self, args: dict[str, Any]) -> None:
         """Keep an event that was answered "deferred", so a later event can finish it."""
         with self._lock:
-            self._db.execute("INSERT OR IGNORE INTO pending_events (event_id, args, created_at) VALUES (?, ?, ?)",
-                             (args["event_id"], json.dumps(args), _now()))
+            self._db.execute(
+                "INSERT OR IGNORE INTO pending_events (event_id, args, created_at) VALUES (?, ?, ?)",
+                (args["event_id"], json.dumps(args), _now()),
+            )
 
     def pending_events(self, max_attempts: int = MAX_PENDING_ATTEMPTS) -> list[dict[str, Any]]:
         """Deferred events still worth retrying, oldest first."""
         with self._lock:
-            rows = self._db.execute("SELECT args FROM pending_events WHERE attempts < ? ORDER BY created_at",
-                                    (max_attempts,)).fetchall()
+            rows = self._db.execute(
+                "SELECT args FROM pending_events WHERE attempts < ? ORDER BY created_at", (max_attempts,)
+            ).fetchall()
         return [json.loads(row["args"]) for row in rows]
 
     def pending_done(self, event_id: str) -> None:
@@ -199,7 +210,8 @@ class Store:
         with self._lock:
             self._db.execute(
                 "INSERT OR IGNORE INTO stops (stop_id, reason, answer, created_at) VALUES (?, ?, ?, ?)",
-                (stop_id, reason, json.dumps(answer), _now()))
+                (stop_id, reason, json.dumps(answer), _now()),
+            )
             row = self._db.execute("SELECT answer FROM stops WHERE stop_id = ?", (stop_id,)).fetchone()
         return json.loads(row["answer"])
 
@@ -211,12 +223,16 @@ class Store:
 
     def outbox_get(self, key: str) -> OutboxEntry | None:
         with self._lock:
-            row = self._db.execute("SELECT key, tool, args, state, result FROM outbox WHERE key = ?",
-                                   (key,)).fetchone()
+            row = self._db.execute("SELECT key, tool, args, state, result FROM outbox WHERE key = ?", (key,)).fetchone()
         if row is None:
             return None
-        return OutboxEntry(row["key"], row["tool"], json.loads(row["args"]), row["state"],
-                           json.loads(row["result"]) if row["result"] else None)
+        return OutboxEntry(
+            row["key"],
+            row["tool"],
+            json.loads(row["args"]),
+            row["state"],
+            json.loads(row["result"]) if row["result"] else None,
+        )
 
     def outbox_add(self, key: str, event_id: str, step: int, tool: str, args: dict[str, Any]) -> OutboxEntry:
         """Record a write before it is made. A key already recorded keeps its first tool and args."""
@@ -224,15 +240,26 @@ class Store:
             self._db.execute(
                 "INSERT OR IGNORE INTO outbox (key, event_id, step, tool, args, state, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (key, event_id, step, tool, json.dumps(args), PENDING, _now(), _now()))
+                (key, event_id, step, tool, json.dumps(args), PENDING, _now(), _now()),
+            )
         entry = self.outbox_get(key)
         assert entry is not None
         return entry
 
+    def outbox_retry(self, key: str, args: dict[str, Any]) -> None:
+        """Reopen a write the world refused, with corrected arguments. A finished write is never reopened."""
+        with self._lock:
+            self._db.execute(
+                "UPDATE outbox SET args = ?, state = ?, result = NULL, updated_at = ? WHERE key = ? AND state = ?",
+                (json.dumps(args), PENDING, _now(), key, FAILED),
+            )
+
     def outbox_finish(self, key: str, state: str, result: dict[str, Any]) -> None:
         with self._lock:
-            self._db.execute("UPDATE outbox SET state = ?, result = ?, updated_at = ? WHERE key = ?",
-                             (state, json.dumps(result), _now(), key))
+            self._db.execute(
+                "UPDATE outbox SET state = ?, result = ?, updated_at = ? WHERE key = ?",
+                (state, json.dumps(result), _now(), key),
+            )
 
     def open_actions(self) -> int:
         with self._lock:
@@ -253,15 +280,19 @@ class Store:
             self._db.execute(
                 "INSERT INTO run_state (id, state, version, updated_at) VALUES (1, ?, ?, ?) "
                 "ON CONFLICT(id) DO UPDATE SET state = excluded.state, version = excluded.version, "
-                "updated_at = excluded.updated_at", (json.dumps(state), version, _now()))
+                "updated_at = excluded.updated_at",
+                (json.dumps(state), version, _now()),
+            )
         return version
 
     # --- traces ----------------------------------------------------------------------------
 
     def trace(self, event_id: str, kind: str, **data: Any) -> None:
         with self._lock:
-            self._db.execute("INSERT INTO traces (event_id, kind, data, at) VALUES (?, ?, ?, ?)",
-                             (event_id, kind, json.dumps(data, default=str), _now()))
+            self._db.execute(
+                "INSERT INTO traces (event_id, kind, data, at) VALUES (?, ?, ?, ?)",
+                (event_id, kind, json.dumps(data, default=str), _now()),
+            )
 
     def traces(self) -> list[dict[str, Any]]:
         with self._lock:

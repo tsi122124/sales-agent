@@ -47,8 +47,12 @@ async def test_describe_names_the_operator_contract(runs: Runs) -> None:
 
 
 async def test_start_session_repeat_returns_first_answer_and_records_once(runs: Runs) -> None:
-    args = {"run_id": "r1", "client_name": "Owner", "goal": {"text": "5 calls", "measure": "calls"},
-            "world": {"mcp_url": "https://example.invalid/mcp", "operator_token": "t", "expires_at": "x"}}
+    args = {
+        "run_id": "r1",
+        "client_name": "Owner",
+        "goal": {"text": "5 calls", "measure": "calls"},
+        "world": {"mcp_url": "https://example.invalid/mcp", "operator_token": "t", "expires_at": "x"},
+    }
     first = await call_tool(runs, "r1", "start_session", args, 60)
     second = await call_tool(runs, "r1", "start_session", {**args, "client_name": "Changed"}, 60)
     assert first == second and first["accepted"] is True
@@ -66,8 +70,10 @@ async def test_deliver_repeat_acts_once_and_returns_first_answer(runs: Runs) -> 
 
 async def test_concurrent_duplicate_waits_for_the_first_answer(runs: Runs) -> None:
     handler = CountingHandler(delay_s=0.3)
-    a, b = await asyncio.gather(call_tool(runs, "r1", "deliver", event("e-2"), 10, handler),
-                                call_tool(runs, "r1", "deliver", event("e-2"), 10, handler))
+    a, b = await asyncio.gather(
+        call_tool(runs, "r1", "deliver", event("e-2"), 10, handler),
+        call_tool(runs, "r1", "deliver", event("e-2"), 10, handler),
+    )
     assert handler.calls == ["e-2"]
     assert a == b
 
