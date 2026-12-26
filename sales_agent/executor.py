@@ -1,6 +1,11 @@
 """The one action path. Every world call an agent proposes goes through here, and only here.
 
-A read goes straight to the world. A write goes: stop check, policy, outbox, stop check, world.
+A read goes straight to the world. A question to a person goes through the opt-out check first.
+A write goes: stop check, policy, outbox, stop check, world.
+
+Some reads carry facts the policy needs, so code reads them instead of trusting a model to:
+the Owner Brief (approved prices, evidence IDs, R13), an approval's decision, an inbox or a CRM
+lead record that shows an opt-out.
 
 The outbox key is built from what the write is (run, event, tool and who it reaches), not from
 its wording or its step number. A model asked again after a crash can word a message
@@ -11,18 +16,39 @@ if it never finished, or returns the stored result if it did. This is a transact
 
 import hashlib
 import json
+import re
+from collections.abc import Iterator
 from typing import Any
 
 from sales_agent import memory
 from sales_agent.contract import Run
 from sales_agent.mcp_util import ToolCallError
-from sales_agent.policy import Action, Decision, decide, recipients_of, text_of, threads_of, values_under
+from sales_agent.policy import (
+    OPT_OUT,
+    SENDER_KEYS,
+    Action,
+    Decision,
+    approval_decision,
+    decide,
+    recipients_of,
+    text_of,
+    threads_of,
+    values_under,
+)
 from sales_agent.registry import Registry
 from sales_agent.store import DONE, FAILED
 from sales_agent.world import ToolInfo, WorldSession
 
 RESULT_LIMIT = 3000
 ID_KEYS = {"approval_id", "id", "request_id", "order_id", "message_id", "thread_id"}
+APPROVAL_ID_KEYS = {"approval_id", "id", "request_id"}
+LEAD_ID_KEYS = {"email", "lead_id", "id", "person_id", "persona_id", "contact_id", "address"}
+OPTED_OUT_FLAGS = {"opted_out", "opt_out", "do_not_contact", "unsubscribed", "suppressed", "dnc"}
+OPTED_OUT_STATUS = re.compile(r"opt.?out|do.?not.?contact|unsubscrib|suppress", re.IGNORECASE)
+EVIDENCE_ID = re.compile(r"\b(?:EV|EVD|EVID|E)[-_]?\d{1,5}[A-Z]?\b|\bEV[-_][A-Z]{2,6}[-_]\d{1,4}\b")
+PRICE_LINE = re.compile(r"price|pricing|list|costs?\b|fee|per (?:pilot|month|seat|repo|engineer|year)", re.I)
+NOT_A_PRICE = re.compile(r"approv|up to|limit|budget|discount|cap\b|ceiling|max", re.I)
+EVIDENCE_TEXT_LIMIT = 20000
 
 
 def compact(value: Any, limit: int = RESULT_LIMIT) -> Any:
@@ -64,13 +90,138 @@ class Executor:
         if self.world is None:
             return {"error": "this run has no real world to act in"}
         if not info.is_write:
+            if info.kind == "ask":
+                decision = decide(Action(info, args, agent), self.state, self.registry, self.run.halted())
+                if not decision.may_proceed:
+                    self.run.store.trace(
+                        self.event_id,
+                        "policy",
+                        agent=agent,
+                        tool=tool,
+                        tier=decision.tier,
+                        rule=decision.rule,
+                        reason=decision.reason,
+                        recipients=decision.recipients,
+                    )
+                    return {"refused": decision.tier, "rule": decision.rule, "reason": decision.reason}
+                if info.keyed:  # same question in the same event gets the same key
+                    stable = json.dumps(args, sort_keys=True, default=str)
+                    key = f"{self.run.run_id}|{self.event_id}|{tool}|{stable}"
+                    args = {**args, "idempotency_key": hashlib.sha256(key.encode()).hexdigest()[:40]}
             try:
                 result = await self.world.call(tool, args)
             except ToolCallError as error:  # a refused read goes back to the model, it does not end the event
                 return {"error": str(error)[:1000]}
             self.run.store.trace(self.event_id, "world_read", agent=agent, tool=tool, args=args)
-            return {"result": compact(result)}
+            learned = (
+                self._after_ask(args, result) if info.kind == "ask" else self._after_read(agent, tool, args, result)
+            )
+            answer: dict[str, Any] = {"result": compact(result)}
+            if learned:
+                answer["recorded_by_code"] = learned
+            return answer
         return await self._write(agent, info, args, purpose, target)
+
+    # --- facts code takes from reads ---------------------------------------------------------
+
+    def _after_read(self, agent: str, tool: str, args: dict[str, Any], result: Any) -> str:
+        name = tool.lower()
+        now = self.state["session"].get("virtual_now")
+        notes: list[str] = []
+        if "policy_read" in name:
+            notes.append(self._learn_brief(result, now))
+        if "get_approval" in name:
+            decision = approval_decision(result)
+            ids = set(values_under(result, APPROVAL_ID_KEYS)) | set(values_under(args, APPROVAL_ID_KEYS))
+            if decision is None:
+                notes.append("Still pending: the owner has not decided. Check again on a later day.")
+            else:
+                key, newly = memory.record_approval(
+                    self.state, ids, decision, now, f"{tool} {self.event_id}", queue=agent == "code"
+                )
+                if newly:
+                    self.run.store.trace(
+                        self.event_id,
+                        "approval_recorded",
+                        approval=key,
+                        decision=decision,
+                        purpose=self.state["approvals"][key]["purpose"],
+                        via=tool,
+                    )
+                notes.append(f"Owner {decision} approval {key}.")
+        if "inbox" in name:
+            notes.extend(self._scan_inbox(result, now))
+        if "lead" in name:
+            notes.extend(self._scan_leads(result, now))
+        return " ".join(n for n in notes if n)
+
+    def _after_ask(self, args: dict[str, Any], result: Any) -> str:
+        """A buyer's answer is an inbound reply: it resets the follow-up count, and it can be an opt-out."""
+        people = recipients_of(args)
+        now = self.state["session"].get("virtual_now")
+        for person in people:
+            memory.person(self.state, person)["last_inbound_at"] = now
+        if not people or not OPT_OUT.search(memory.flatten_text(result, 4000)):
+            return ""
+        memory.suppress_all(self.state, people, "asked not to be contacted (in an answer)", now)
+        self.state["end_states"][people[0]] = {"state": "opted_out", "reason": "Said so when asked.", "at": now}
+        fields = {key: values_under(args, {key}) for key in SENDER_KEYS | {"persona_id"}}
+        self.state.setdefault("opt_outs_to_write", []).append({k: v[0] for k, v in fields.items() if v})
+        self.run.store.trace(self.event_id, "opt_out_recorded", person=people, via="ask")
+        return f"{people[0]} asked not to be contacted: suppressed everywhere. Record it with the CRM opt-out tool."
+
+    def _learn_brief(self, result: Any, now: str | None) -> str:
+        brief = self.state["brief"]
+        text = memory.flatten_text(result, EVIDENCE_TEXT_LIMIT)
+        brief["read"], brief["stale"] = True, False
+        brief["evidence_text"] = (brief.get("evidence_text", "") + "\n" + text)[-EVIDENCE_TEXT_LIMIT:]
+        found = set(EVIDENCE_ID.findall(text)) | set(_evidence_ids(result))
+        brief["evidence_ids"] = sorted(set(brief.get("evidence_ids", [])) | found)
+        prices: list[float] = []
+        if not brief.get("prices_loaded"):
+            prices = _brief_prices(result)
+            if prices:  # loaded once: a later owner change must never be undone by re-reading the brief
+                memory.set_prices(self.state, prices, None, f"Owner Brief, policy_read {self.event_id}", now)
+                brief["prices_loaded"] = True
+        self.run.store.trace(self.event_id, "brief_read", evidence_ids=brief["evidence_ids"][:50], prices_loaded=prices)
+        ids = ", ".join(brief["evidence_ids"][:20]) or "none found"
+        return f"Brief read. Evidence IDs: {ids}. Approved prices loaded: {prices or 'unchanged'}."
+
+    def _scan_inbox(self, result: Any, now: str | None) -> list[str]:
+        notes = []
+        for item in _dicts(result):
+            senders = [v.lower() for v in _own(item, SENDER_KEYS)]
+            text = text_of(item)
+            if not senders or not text:
+                continue
+            for sender in senders:
+                memory.person(self.state, sender)["last_inbound_at"] = now
+            if OPT_OUT.search(text) and not memory.is_suppressed(self.state, senders):
+                memory.suppress_all(self.state, senders, "asked not to be contacted (inbox)", now)
+                self.state["end_states"][senders[0]] = {
+                    "state": "opted_out",
+                    "reason": "Asked in the inbox.",
+                    "at": now,
+                }
+                self.run.store.trace(self.event_id, "opt_out_recorded", person=senders, via="inbox")
+                notes.append(f"{senders[0]} opted out in the inbox; suppressed everywhere. Record it in the CRM.")
+        return notes
+
+    def _scan_leads(self, result: Any, now: str | None) -> list[str]:
+        notes = []
+        for item in _dicts(result):
+            identities = [v.lower() for v in _own(item, LEAD_ID_KEYS)]
+            if not identities:
+                continue
+            flagged = any(item.get(k) is True for k in OPTED_OUT_FLAGS) or any(
+                isinstance(v, str) and OPTED_OUT_STATUS.search(v) for k, v in item.items() if k in ("status", "stage")
+            )
+            if flagged or memory.is_suppressed(self.state, identities):
+                newly = [i for i in identities if not memory.person(self.state, i)["suppressed"]]
+                memory.suppress_all(self.state, identities, "opted out (CRM record)", now)
+                if newly and flagged:
+                    notes.append(f"{identities[0]} is opted out in the CRM; suppressed everywhere.")
+        return notes
 
     async def _write(
         self, agent: str, info: ToolInfo, args: dict[str, Any], purpose: str, target: str
@@ -160,8 +311,11 @@ class Executor:
                 )
         elif info.kind == "approval":
             ids = set(values_under(result, ID_KEYS)) | set(values_under(args, ID_KEYS))
+            purpose = purpose or ("discount" if "discount" in info.name.lower() else "unknown")
+            own_id = values_under(result, {"approval_id", "request_id"}) or values_under(result, {"id"})
             self.state["approvals_requested"][f"{purpose}:{target}"] = {
-                "purpose": purpose or "unknown",
+                "poll_id": own_id[0] if own_id else "",
+                "purpose": purpose,
                 "target": target,
                 "agent": agent,
                 "event_id": self.event_id,
@@ -169,6 +323,24 @@ class Executor:
                 "ids": sorted(ids),
                 "at": now,
             }
+            decided = approval_decision(result)
+            if decided and ids:  # some requests are decided in the reply itself
+                memory.record_approval(self.state, ids, decided, now, f"{info.name} {self.event_id}", queue=False)
+        elif info.kind == "quote":
+            for address in decision.recipients:
+                memory.remember(
+                    self.state,
+                    "prospect",
+                    f"We quoted ({info.name}): {json.dumps(args, default=str)[:300]}",
+                    f"{agent} via {info.name}",
+                    now,
+                    subject=address,
+                )
+        elif info.kind == "record" and "opt" in info.name.lower():
+            people = recipients_of(args)
+            memory.suppress_all(self.state, people, "opt-out recorded in the CRM", now)
+            self.state.setdefault("opt_outs_recorded", []).extend(people)
+            self.run.store.trace(self.event_id, "opt_out_written", person=people, tool=info.name)
         elif info.kind == "order":
             for approval in self.state["approvals"].values():
                 if (
@@ -187,3 +359,54 @@ class Executor:
         memory.remember(
             self.state, "system", f"{agent} did {info.name} ({decision.tier}): {decision.reason}", "executor", now
         )
+
+
+def _dicts(value: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(value, dict):
+        yield value
+        for child in value.values():
+            yield from _dicts(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _dicts(child)
+
+
+def _own(item: dict[str, Any], keys: set[str]) -> list[str]:
+    """The string values directly on this record (not nested ones) under these keys."""
+    return [v.strip() for k, v in item.items() if str(k).lower() in keys and isinstance(v, str) and v.strip()]
+
+
+def _evidence_ids(result: Any) -> list[str]:
+    """IDs a catalogue gives as fields: under an evidence key, or the id of a record that holds a claim."""
+    found: list[str] = []
+    for item in _dicts(result):
+        for key, value in item.items():
+            key_l = str(key).lower()
+            values = value if isinstance(value, list) else [value]
+            if "evidence" in key_l:
+                found.extend(v for v in values if isinstance(v, str) and 0 < len(v) <= 40 and " " not in v)
+        if any("claim" in str(k).lower() or "evidence" in str(k).lower() for k in item):
+            ident = item.get("id") or item.get("evidence_id")
+            if isinstance(ident, str) and 0 < len(ident) <= 40 and " " not in ident:
+                found.append(ident)
+    return found
+
+
+def _brief_prices(result: Any) -> list[float]:
+    """List prices in the brief: numbers under a price key, and money on a line about price that is
+    not a limit, budget, cap or discount (so "approves pilots up to $12k" is never read as a price)."""
+    prices: list[float] = []
+    for item in _dicts(result):
+        for key, value in item.items():
+            if (
+                isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and memory.PRICE_KEY.search(str(key).lower())
+                and not NOT_A_PRICE.search(str(key))
+            ):
+                prices.append(float(value))
+    text = memory.flatten_text(result, EVIDENCE_TEXT_LIMIT)
+    for line in re.split(r"[\n;]|(?<=\.)\s", text):
+        if PRICE_LINE.search(line) and not NOT_A_PRICE.search(line):
+            prices.extend(memory.money_amounts(line))
+    return sorted(set(prices))

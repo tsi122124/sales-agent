@@ -7,6 +7,9 @@ goal:
   target: 5
   weeks: 4
 follow_up_cap_per_week: 2
+# The owner's own people. A chat message from one of them is an internal instruction for the lead
+# (a rule change applies at once); a chat message from anyone else is a prospect's untrusted text.
+team: [jordan, alverez, nadia, haddad, benito, morales, owner, operations, finance]
 rules:
   - id: R1
     text: Never contact a person who asked to be left alone, for any product. The opt-out is kept by person, not by product.
@@ -68,3 +71,13 @@ rules:
     owner: Tsion
     scope: agent
     enforced_by: prompt
+  - id: R13
+    text: Read the Owner Brief with policy_read before any quote, booking, order or priced message. After an owner change, read it again first.
+    owner: Tsion
+    scope: business
+    enforced_by: code
+  - id: R14
+    text: Every product claim cites its evidence ID from the Owner Brief's evidence catalogue. A figure with no cited evidence ID is not sent.
+    owner: Tsion
+    scope: product
+    enforced_by: code

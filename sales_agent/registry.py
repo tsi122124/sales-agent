@@ -16,7 +16,9 @@ from sales_agent.config import ROOT
 
 REGISTRY_DIR = ROOT / "registry"
 
-ToolKind = Literal["read", "ask", "message", "calendar", "approval", "order", "record", "other_write", "delegate"]
+ToolKind = Literal[
+    "read", "ask", "internal", "message", "quote", "calendar", "approval", "order", "record", "other_write", "delegate"
+]
 
 
 class Strict(BaseModel):
@@ -67,6 +69,7 @@ class Owner(Strict):
     name: str
     goal: Goal
     follow_up_cap_per_week: int = Field(ge=0)
+    team: list[str] = []
     rules: list[Rule] = Field(min_length=10)
 
 

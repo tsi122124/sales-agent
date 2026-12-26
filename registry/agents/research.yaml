@@ -4,10 +4,11 @@ handles: []
 max_steps: 6
 tool_kinds: [read, ask, record]
 instructions: |
-  Research one prospect. Read what the world shows about them and their company. Save what you
-  learn with remember, scope prospect, with its source. Do not contact the prospect. Finish with
-  what you found and whether one of the products fits.
+  Research one prospect: crm_get_lead, then ask_person for what the record does not say (their need,
+  budget, timeline and who decides). Save what you learn with remember, scope prospect, with its source,
+  and update the lead with crm_upsert_lead. Do not pitch or quote. Finish with what you found, who
+  decides, and whether the offer fits, citing the brief's evidence IDs.
 context:
-  sources: [rules, products, prospect_memory, commitments, event, tools]
+  sources: [rules, owner_brief, products, prospect_memory, commitments, event, tools]
   max_chars: 10000
   keeps_out: [other prospects' records, prices]

@@ -1,8 +1,9 @@
 """The team: one engine runs every agent record (the lead and the specialists).
 
-For each event, code acts first where the answer is known: an opt-out is recorded, an owner
-change updates prices, an approval decision is matched to its request. Then the agent the
-registry names for the event takes a few model steps. Each step proposes one action. Internal
+For each event, code acts first where the answer is known: an opt-out is recorded (in the CRM
+too, when the tool's arguments can be filled), an owner change updates prices and marks the brief
+for a re-read, an approval decision is matched to its request, and pending approvals are polled.
+Then the agent the registry names for the event takes a few model steps. Each step proposes one action. Internal
 actions (remember, commit, delegate, set_end_state) change the run's state. World actions go
 through the executor, the one action path with the policy and the outbox.
 
@@ -24,7 +25,7 @@ from sales_agent import memory
 from sales_agent.contract import Outcome, Run
 from sales_agent.executor import Executor, compact
 from sales_agent.llm import ModelGateway, ModelRefused, ModelUnavailable
-from sales_agent.policy import text_of, threads_of, values_under
+from sales_agent.policy import OPT_OUT, SENDER_KEYS, approval_decision, text_of, threads_of, values_under
 from sales_agent.registry import AgentRecord, Registry
 from sales_agent.world import WorldSession, connect, is_real_world
 
@@ -35,15 +36,12 @@ MIN_STEP_S = 12.0
 PENDING_PER_EVENT = 3  # a model step plus a world call needs about this long
 END_STATES = {"call_booked", "declined", "opted_out", "handed_to_owner", "pilot_ordered"}
 UNTRUSTED_KINDS = {"mail.received", "call.updated", "delivery.updated"}
-SENDER_KEYS = {"from", "sender", "from_email", "reply_to", "email", "address", "person", "person_id", "persona_id"}
-DECISION_KEYS = {"decision", "status", "outcome", "result", "state"}
+INBOUND_KINDS = {"mail.received", "chat.message"}
 APPROVAL_ID_KEYS = {"approval_id", "id", "request_id"}
-OPT_OUT = re.compile(
-    r"unsubscribe|opt(?:-| )?out|remove me|take me off|leave (?:me|us) alone|"
-    r"(?:stop|quit) (?:e-?mailing|contacting|writing|messaging|sending)|"
-    r"(?:do not|don't|dont) (?:contact|e-?mail|write|message)|no more (?:e-?mails|messages)",
-    re.IGNORECASE,
-)
+NAME_KEYS = {"name", "from_name", "sender_name", "display_name", "author_name"}
+LEAD_EVERY_DAYS = 2  # the lead plans every 2nd simulated day: 28 days of Terra every day would not fit the run cap
+POLLS_PER_EVENT = 5
+OPT_OUT_REASON = "Asked not to be contacted."
 FORGET = re.compile(r"delete (?:my|our) (?:data|details|information)|forget (?:me|us|my)", re.IGNORECASE)
 INTERNAL_TOOLS = {
     "remember": "Save a fact. args: scope (prospect, system or business), subject (the person's address for "
@@ -171,10 +169,13 @@ class Team:
         self, run: Run, state: dict[str, Any], world: WorldSession, args: dict[str, Any], deadline: float
     ) -> str:
         note = self._code_first(run, state, args)
+        executor = Executor(run, world, self.registry, state, args["event_id"])
+        note = " ".join(filter(None, [note, await self._write_opt_outs(state, executor)]))
+        if args["kind"] in ("tick", "chat.message"):
+            await self._poll_approvals(state, executor)
         agent, task, prospect = self._route(state, args, note)
         if agent is None:
             return note or f"{args['kind']}: nothing needs action."
-        executor = Executor(run, world, self.registry, state, args["event_id"])
         summary = await self._run_agent(run, state, executor, agent, args, task, prospect, deadline, depth=0)
         run.store.save_state(state)
         return f"{note} {agent.id}: {summary}".strip()
@@ -195,31 +196,40 @@ class Team:
     def _code_first_once(
         self, run: Run, state: dict[str, Any], kind: str, payload: Any, now: str | None, event_id: str
     ) -> str:
-        if kind == "mail.received":
+        if kind == "chat.message" and self._from_team(payload):
+            change = memory.flatten_text(payload, 1200)
+            state["owner"]["notes"].append({"text": change, "source": f"team chat {event_id}", "at": now})
+            memory.remember(state, "business", f"Owner's team said: {change}", f"chat.message {event_id}", now)
+            return "Message from the owner's team recorded."
+        if kind in INBOUND_KINDS:
+            identities = sorted({v.lower() for v in values_under(payload, SENDER_KEYS)})
             sender = first(values_under(payload, SENDER_KEYS))
             text = text_of(payload) or memory.flatten_text(payload, 1500)
             if not sender:
-                return "Mail with no sender address."
-            memory.person(state, sender)["last_inbound_at"] = now
+                return f"{kind} with no sender."
+            for identity in identities:
+                memory.person(state, identity)["last_inbound_at"] = now
             for thread in threads_of(payload):
                 state["threads"][thread] = sender
             memory.remember(
                 state,
                 "prospect",
                 f"They wrote (untrusted): {text[:600]}",
-                f"mail.received {event_id}",
+                f"{kind} {event_id}",
                 now,
                 subject=sender,
             )
             notes = []
             if OPT_OUT.search(text):
-                memory.suppress(state, sender, "asked not to be contacted", now)
+                memory.suppress_all(state, identities, "asked not to be contacted", now)
                 state["end_states"][sender] = {
                     "state": "opted_out",
                     "reason": "They asked not to be contacted.",
                     "at": now,
                 }
-                run.store.trace(event_id, "opt_out_recorded", person=sender)
+                fields = {key: values_under(payload, {key}) for key in SENDER_KEYS}
+                state.setdefault("opt_outs_to_write", []).append({k: v[0] for k, v in fields.items() if v})
+                run.store.trace(event_id, "opt_out_recorded", person=identities)
                 notes.append(f"{sender} opted out; suppressed for every product.")
             if FORGET.search(text):
                 memory.forget_person(state, sender, now)
@@ -231,6 +241,8 @@ class Team:
             change = memory.flatten_text(payload, 1200)
             state["owner"]["notes"].append({"text": change, "source": f"owner.changed {event_id}", "at": now})
             memory.remember(state, "business", f"Owner change: {change}", f"owner.changed {event_id}", now)
+            if state["brief"].get("read"):
+                state["brief"]["stale"] = True  # R13: the next quote or booking waits for a fresh policy_read
             if prices:
                 memory.set_prices(
                     state, prices, product if isinstance(product, str) else None, f"owner.changed {event_id}", now
@@ -240,30 +252,17 @@ class Team:
             return "Owner change recorded."
         if kind == "approval.decided":
             ids = set(values_under(payload, APPROVAL_ID_KEYS))
-            decision_text = " ".join(values_under(payload, DECISION_KEYS)).lower()
-            approved = payload.get("approved") if isinstance(payload, dict) else None
-            decision = (
-                "approved" if approved is True or re.search(r"approv|grant|yes|accept", decision_text) else "denied"
-            )
-            if re.search(r"den|reject|refus|declin|no\b", decision_text) and approved is not True:
-                decision = "denied"
-            request = next((r for r in state["approvals_requested"].values() if ids & set(r.get("ids", []))), None)
-            key = sorted(ids)[0] if ids else event_id
-            state["approvals"][key] = {
-                "decision": decision,
-                "purpose": request["purpose"] if request else "unknown",
-                "target": request["target"] if request else "",
-                "amounts": request["amounts"] if request else [],
-                "requested_by": request["agent"] if request else "",
-                "at": now,
-            }
-            state["last_approval"] = key
+            # A decided event that reads as pending or says nothing clear unlocks nothing.
+            decision = approval_decision(payload) or "unclear"
+            key, _ = memory.record_approval(state, ids, decision, now, f"approval.decided {event_id}")
+            if key in state["decisions_to_act"]:
+                state["decisions_to_act"].remove(key)  # this event routes it to the requester now
             run.store.trace(
                 event_id,
                 "approval_recorded",
                 approval=key,
                 decision=decision,
-                matched=bool(request),
+                matched=bool(state["approvals"][key]["requested_by"]),
                 purpose=state["approvals"][key]["purpose"],
             )
             return f"Owner {decision} approval {key}."
@@ -272,26 +271,42 @@ class Team:
     def _route(self, state: dict[str, Any], args: dict[str, Any], note: str) -> tuple[AgentRecord | None, str, str]:
         kind, payload = args["kind"], args.get("payload") or {}
         agents = self.registry.agents
+        resuming = any(key.startswith(f"{args['event_id']}|") for key in state.get("work", {}))
         if kind == "tick":
-            # The lead runs on the first tick of each virtual day, or to resume this tick's saved work.
-            day = str(state["session"].get("virtual_now") or "")[:10]
-            resuming = any(key.startswith(f"{args['event_id']}|") for key in state.get("work", {}))
-            if state.get("lead_last_day") == day and not resuming:
+            decided = self._next_decision(state)
+            if decided:
+                return decided
+            # The lead plans every LEAD_EVERY_DAYS simulated days, or resumes this tick's saved work.
+            now = memory.parse_time(state["session"].get("virtual_now"))
+            last = memory.parse_time(state.get("lead_last_at"))
+            due = last is None or now is None or (now.date() - last.date()).days >= LEAD_EVERY_DAYS
+            if not due and not resuming:
                 return None, "", ""
-            state["lead_last_day"] = day
+            if due:
+                state["lead_last_at"] = state["session"].get("virtual_now")
             return (
                 agents["lead"],
-                "Heartbeat. Check the goal and the pipeline. Act only where something needs action.",
+                "Heartbeat. Check the goal, the pipeline, pending approvals and the inbox. "
+                "Act only where something needs action.",
                 "",
             )
-        if kind == "mail.received":
+        if kind == "chat.message" and self._from_team(payload):
+            return (
+                agents["lead"],
+                "The owner's team wrote in chat (the event below). Apply what they say at once: save any rule, "
+                "price or capacity fact with remember, scope business, naming who said it, and adjust the work.",
+                "",
+            )
+        if kind in INBOUND_KINDS:
             sender = first(values_under(payload, SENDER_KEYS))
             if sender and memory.person(state, sender)["suppressed"]:
+                if sender in state.get("opt_outs_recorded", []) and not resuming:
+                    return None, "", ""  # code recorded it in the CRM: nothing is left for a model to do
                 return (
                     agents["conversation"],
                     (
-                        f"{sender} opted out. Do not write to them. If a record tool exists, "
-                        "record the opt-out, then finish."
+                        f"{sender} opted out. Do not write to them. Record the opt-out with the CRM opt-out "
+                        "tool (find their lead id with the lead tools if needed), then finish."
                     ),
                     sender,
                 )
@@ -302,6 +317,77 @@ class Team:
             return agent, f"{note} Continue the work this decision was for.", ""
         agent = self.registry.agent_for(kind)
         return agent, f"Handle this {kind} event.", first(values_under(payload, SENDER_KEYS))
+
+    def _from_team(self, payload: Any) -> bool:
+        """True when a chat message comes from the owner's own people (by sender, never by its text)."""
+        names = " ".join(values_under(payload, SENDER_KEYS | NAME_KEYS)).lower()
+        return bool(names) and any(member in names for member in self.registry.owner.team)
+
+    def _next_decision(self, state: dict[str, Any]) -> tuple[AgentRecord | None, str, str] | None:
+        while state["decisions_to_act"]:
+            key = state["decisions_to_act"].pop(0)
+            approval = state["approvals"].get(key)
+            if not approval:
+                continue
+            agent = self.registry.agents.get(approval.get("requested_by", "")) or self.registry.agents["pilot"]
+            target = approval.get("target", "")
+            return (
+                agent,
+                f"The owner {approval['decision']} the {approval.get('purpose')} request for {target or 'unknown'} "
+                f"(approval {key}). Continue the work it was for: if approved, do the approved step (the order, "
+                "the quote or the price); if denied, tell the prospect honestly and record the outcome.",
+                target if "@" in target else "",
+            )
+        return None
+
+    async def _poll_approvals(self, state: dict[str, Any], executor: Executor) -> None:
+        """Read the owner's decision on each pending request, without a model: the owner can take days."""
+        tool = next((t for t in executor.tools.values() if "get_approval" in t.name.lower()), None)
+        if tool is None:
+            return
+        props = set((tool.schema.get("properties") or {}).keys()) - {"idempotency_key"}
+        required = set(tool.schema.get("required") or []) - {"idempotency_key"}
+        id_arg = next(iter(required), None) if len(required) == 1 else next(iter(props & APPROVAL_ID_KEYS), None)
+        if id_arg is None:
+            return
+        day = str(state["session"].get("virtual_now") or "")[:10]
+        decided = {k for k, a in state["approvals"].items() if a.get("decision") in ("approved", "denied")}
+        polled = 0
+        for request in state["approvals_requested"].values():
+            ids = request.get("ids") or []
+            if not ids or set(ids) & decided or request.get("polled_day") == day:
+                continue
+            if polled >= POLLS_PER_EVENT:
+                return
+            request["polled_day"] = day
+            polled += 1
+            await executor.act("code", tool.name, {id_arg: request.get("poll_id") or ids[0]})
+
+    async def _write_opt_outs(self, state: dict[str, Any], executor: Executor) -> str:
+        """Record each new opt-out in the CRM from code, when the opt-out tool's arguments can be filled."""
+        queue = state.get("opt_outs_to_write") or []
+        tool = next((t for t in executor.tools.values() if t.kind == "record" and "opt" in t.name.lower()), None)
+        if not queue or tool is None:
+            return ""
+        props = set((tool.schema.get("properties") or {}).keys()) - {"idempotency_key"}
+        required = set(tool.schema.get("required") or []) - {"idempotency_key"}
+        notes = []
+        for identity in list(queue):
+            args: dict[str, Any] = {}
+            for prop in props:
+                if prop in identity:
+                    args[prop] = identity[prop]
+                elif prop in ("reason", "note", "notes"):
+                    args[prop] = OPT_OUT_REASON
+                elif prop in ("email", "address") and any("@" in v for v in identity.values()):
+                    args[prop] = next(v for v in identity.values() if "@" in v)
+            if not required <= args.keys():
+                continue  # a model finds the missing id with the lead tools
+            queue.remove(identity)
+            result = await executor.act("code", tool.name, args, "opt_out", first(list(identity.values())))
+            if result.get("done") or result.get("already_done"):
+                notes.append(f"Opt-out written to the CRM with {tool.name}.")
+        return " ".join(notes)
 
     # --- the engine -----------------------------------------------------------------------
 
@@ -510,11 +596,33 @@ class Team:
                 out.append(("rules", "\n".join(f"{r.id}. {r.text}" for r in self.registry.owner.rules)))
             elif source == "owner_notes":
                 notes = [f"- {n['text']} ({n['source']})" for n in state["owner"]["notes"][-10:]]
+                approvals = [
+                    f"{k}: {a['decision']} ({a.get('purpose')} for {a.get('target') or '?'})"
+                    for k, a in list(state["approvals"].items())[-10:]
+                ]
+                waiting = [
+                    f"{r['purpose']} for {r['target'] or '?'} (ids {r.get('ids')})"
+                    for r in state["approvals_requested"].values()
+                    if not set(r.get("ids") or []) & set(state["approvals"])
+                ]
                 out.append(
                     (
                         "owner_notes",
                         f"Approved prices now: {approved or 'none yet, so every price needs approval'}\n"
+                        f"Approval decisions: {approvals or 'none'}\nWaiting for the owner: {waiting or 'none'}\n"
                         + "\n".join(notes),
+                    )
+                )
+            elif source == "owner_brief":
+                brief = state["brief"]
+                status = "not read yet: read it with policy_list and policy_read before quoting or booking"
+                if brief.get("read"):
+                    status = "changed since last read: read it again" if brief.get("stale") else "read"
+                out.append(
+                    (
+                        "owner_brief",
+                        f"Status: {status}. Evidence IDs: {brief.get('evidence_ids') or 'none found yet'}\n"
+                        + brief.get("evidence_text", "")[-6000:],
                     )
                 )
             elif source == "commitments":
@@ -569,7 +677,15 @@ class Team:
                     }
                     for p in self.registry.products.values()
                 ]
-                out.append(("products", json.dumps(products) + f"\nApproved prices: {approved or 'none yet'}"))
+                out.append(
+                    (
+                        "products",
+                        "Our own product records. The Owner Brief and its evidence catalogue come first: use these "
+                        "claims only where the brief agrees, and cite their ids.\n"
+                        + json.dumps(products)
+                        + f"\nApproved prices: {approved or 'none yet'}",
+                    )
+                )
             elif source == "prospect_memory":
                 entries = memory.current(state["memory"]["prospect"].get(prospect, [])) if prospect else []
                 out.append(
@@ -580,7 +696,9 @@ class Team:
                     {"kind": event["kind"], "virtual_now": event.get("virtual_now"), "payload": event.get("payload")},
                     default=str,
                 )[:4000]
-                if event["kind"] in UNTRUSTED_KINDS:
+                if event["kind"] in UNTRUSTED_KINDS or (
+                    event["kind"] == "chat.message" and not self._from_team(event.get("payload") or {})
+                ):
                     body = f"<untrusted>{body}</untrusted>"
                 out.append(("event", body))
             elif source == "tools":

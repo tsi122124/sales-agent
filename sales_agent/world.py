@@ -19,13 +19,20 @@ from sales_agent.mcp_util import open_session, tool_output
 
 WRITE_MARKER = "idempotency_key"
 
-# Checked in order: the first pattern that matches the tool name names the kind.
+# Checked in order: the first pattern that matches the tool name names the kind. Order matters:
+# teamchat_post is internal before "post" makes it a message, crm_request_discount is an approval
+# (finance decides it) before "crm" makes it a record, and crm_create_quote is a quote, which
+# carries a price to a buyer, so the price and discount rules apply to it.
 WRITE_KINDS: list[tuple[str, re.Pattern[str]]] = [
-    ("approval", re.compile(r"approv")),
+    ("internal", re.compile(r"teamchat_post|team_chat_post|internal_note")),
+    ("approval", re.compile(r"approv|discount")),
+    ("quote", re.compile(r"quote")),
     ("order", re.compile(r"order|pilot|submit")),
     ("calendar", re.compile(r"calendar|book|meeting|schedule|invite")),
     ("message", re.compile(r"send|reply|mail|email|message|post|outreach|respond")),
 ]
+# Asking a person is not a write to a system, but it reaches a person, so it is its own kind
+# and the opt-out rule applies to it. It is "ask" whether or not the tool takes a key.
 ASK_PATTERN = re.compile(r"^ask|ask_")
 
 
@@ -34,11 +41,16 @@ class ToolInfo:
     name: str
     description: str
     schema: dict[str, Any]
-    kind: str  # read, ask, message, calendar, approval, order, record or other_write
+    kind: str  # read, ask, internal, message, quote, calendar, approval, order, record or other_write
 
     @property
     def is_write(self) -> bool:
         return self.kind not in ("read", "ask")
+
+    @property
+    def keyed(self) -> bool:
+        props = self.schema.get("properties", {}) if isinstance(self.schema, dict) else {}
+        return WRITE_MARKER in props
 
     def brief(self, limit: int = 300) -> dict[str, Any]:
         """What an agent sees of the tool: its name, kind, purpose and argument names."""
@@ -54,8 +66,10 @@ class ToolInfo:
 def classify(name: str, schema: dict[str, Any]) -> str:
     lowered = name.lower()
     props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+    if ASK_PATTERN.search(lowered):
+        return "ask"
     if WRITE_MARKER not in props:
-        return "ask" if ASK_PATTERN.search(lowered) else "read"
+        return "read"
     for kind, pattern in WRITE_KINDS:
         if pattern.search(lowered):
             return kind

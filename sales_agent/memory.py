@@ -32,6 +32,10 @@ def empty_state() -> dict[str, Any]:
         "threads": {},  # thread or message id -> the person's address
         "approvals_requested": {},
         "approvals": {},
+        "decisions_to_act": [],  # approval keys decided but not yet acted on by the requester
+        # What the Owner Brief said. brief_stale is set by an owner change: quoting and scheduling wait
+        # until the brief is read again, so a mid-cycle rule change applies to the next action.
+        "brief": {"read": False, "stale": False, "evidence_text": "", "evidence_ids": [], "prices_loaded": False},
         "memory": {"prospect": {}, "system": [], "business": []},
         "commitments": [],
         "end_states": {},
@@ -128,6 +132,44 @@ def suppress(state: dict[str, Any], address: str, reason: str, at: str | None) -
     record["suppressed"] = True
     record["suppressed_reason"] = reason
     record["suppressed_at"] = at
+
+
+def is_suppressed(state: dict[str, Any], identities: list[str]) -> list[str]:
+    return [i for i in identities if person(state, i)["suppressed"]]
+
+
+def suppress_all(state: dict[str, Any], identities: list[str], reason: str, at: str | None) -> None:
+    """A person can be named by an address, a CRM lead id or a persona id. An opt-out under one
+    of them covers all the ones seen together, so R1 holds whichever one a tool uses."""
+    for identity in identities:
+        if identity.strip():
+            suppress(state, identity, reason, at)
+
+
+def record_approval(
+    state: dict[str, Any], ids: set[str], decision: str, at: str | None, source: str, queue: bool = True
+) -> tuple[str, bool]:
+    """Record an owner decision against the request it answers. Returns (key, newly decided).
+    queue puts a new decision in front of its requester on the next tick; an agent that read the
+    decision itself is already acting on it, so it is not queued again."""
+    request = next((r for r in state["approvals_requested"].values() if ids & set(r.get("ids", []))), None)
+    key = sorted(ids)[0] if ids else source
+    before = state["approvals"].get(key, {}).get("decision")
+    state["approvals"][key] = {
+        **state["approvals"].get(key, {}),
+        "decision": decision,
+        "purpose": request["purpose"] if request else "unknown",
+        "target": request["target"] if request else "",
+        "amounts": request["amounts"] if request else [],
+        "requested_by": request["agent"] if request else "",
+        "at": at,
+        "source": source,
+    }
+    state["last_approval"] = key
+    newly = before != decision
+    if newly and queue and key not in state["decisions_to_act"]:
+        state["decisions_to_act"].append(key)
+    return key, newly
 
 
 def follow_ups_this_week(state: dict[str, Any], address: str, now: str | None) -> int:
