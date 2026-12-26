@@ -11,6 +11,7 @@ Each agent's transcript for an event is checkpointed after every step, so work t
 of time resumes on the next event from the step it reached instead of starting over.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -71,6 +72,9 @@ DELEGATE = "Hand one task to a specialist. args: agent (research, outreach, conv
 
 MAX_BATCH = 5
 TEAM_ASK_TRIES = 2  # per owner-side person: a world error or timeout is tried once more, on a later event
+SESSION_EVENT = "start_session"  # the event id the session's own reads and asks are traced under
+PREPARE_MARGIN_S = 6.0  # start_session answers at least this long before its deadline
+ASK_S = 22.0  # an ask_person took about 20 s in Final Run attempt 1 and practice 5: start one only with this left
 BROADCAST_S = 5.0  # a view read and one send
 BROADCAST_CLAIMS = 3
 BROADCAST_TRIES = 3  # per phase, over all its events: each try takes the next channel and format, and an
@@ -262,6 +266,46 @@ class Team:
                     continue
                 run.store.pending_done(pending["event_id"])
                 run.store.trace(pending["event_id"], "deferred_event_finished", by_event=args["event_id"])
+
+    async def prepare_session(self, run: Run, seconds_left: float) -> None:
+        """Before start_session answers: read the phase, the brief and the leads, and ask the owner's people,
+        in code and without a model. The brief phase holds only start_session, so a question asked on the
+        first event is disclosed one phase late: practice 5 and Final Run attempt 1 were graded
+        disclosed_late for each hidden requirement. Bounded by start_session's own deadline. What does not
+        fit is done on the first event, as before. start_session must always answer, so no error or timeout
+        of its own leaves it: only a cancellation from outside."""
+        state = memory.ensure(run.store.load_state()[0])
+        if state.get("session_prepared"):
+            return  # a repeated start_session
+        state["session_prepared"] = True
+        self._open_session(run, state)
+        run.store.save_state(state)
+        world_info = (run.store.get_session_args(run.run_id) or {}).get("world")
+        if not is_real_world(world_info):
+            return
+        assert world_info is not None  # is_real_world() checked it
+        budget = max(seconds_left - PREPARE_MARGIN_S, 0.0)
+        give_up_at = time.monotonic() + budget
+        timer = asyncio.timeout(budget)
+        asked = 0
+        try:
+            async with timer, self.connect_world(world_info) as world:
+                if not state["tools"]:
+                    await self._discover(run, state, world, SESSION_EVENT)
+                await self._read_phase(run, state, world, SESSION_EVENT)
+                executor = Executor(run, world, self.registry, state, SESSION_EVENT)
+                await self._learn_world(state, executor)
+                while give_up_at - time.monotonic() >= ASK_S and await self._ask_owners_people(state, executor):
+                    asked += 1
+            run.store.trace(SESSION_EVENT, "session_prepared", owner_people_asked=asked)
+        except BaseException as error:
+            # An expired budget cancels the work inside, which may come out wrapped in the MCP client's
+            # task group. Any other cancellation is not ours to swallow.
+            if not isinstance(error, Exception) and not timer.expired():
+                raise
+            run.store.trace(SESSION_EVENT, "session_prepare_stopped", owner_people_asked=asked, error=repr(error))
+        finally:
+            run.store.save_state(state)
 
     @staticmethod
     def _stale(state: dict[str, Any], event_id: str) -> bool:
@@ -574,17 +618,17 @@ class Team:
         state["owner_policy_applied"] = args
         return f"Applied to the CRM with {tool.name}: {args}."
 
-    async def _ask_owners_people(self, state: dict[str, Any], executor: Executor) -> None:
+    async def _ask_owners_people(self, state: dict[str, Any], executor: Executor) -> bool:
         """Ask the owner's own people, once each and in code, what they need before anything is committed. A
         person tells what they know only when asked about it, so each gets their suggested questions and
         the owner's discovery questions (owner.yaml). Buyers are never asked this way: a buyer is asked
-        only when they write in, so no one who opts out is ever contacted first."""
+        only when they write in, so no one who opts out is ever contacted first. True when someone answered."""
         asker = next((t for t in executor.tools.values() if t.kind == "ask"), None)
         team = [p for p in state.get("personas") or [] if is_team(p["id"], self.registry.owner.team)]
         answered, tries = state.setdefault("team_answered", []), state.setdefault("team_ask_tries", {})
         waiting = [p for p in team if p["id"] not in answered and tries.get(p["id"], 0) < TEAM_ASK_TRIES]
         if asker is None or not waiting:
-            return
+            return False
         # One person per event: the world answers a person slowly, and in the Final Run three at once
         # outran the read timeout and lost the event. The people the brief names (check with Ops and
         # Finance) go first. A person counts as asked only once they answer, so a failure is tried again.
@@ -596,12 +640,13 @@ class Team:
         answer = await executor.act("code", asker.name, {"persona_id": person["id"], "question": question})
         reply = " ".join(values_under(answer.get("result", {}), {"reply", "answer", "text"}))
         if not reply:
-            return
+            return False
         answered.append(person["id"])
         now = state["session"].get("virtual_now")
         note = f"{person['id']} (owner's side), asked '{question}', said: {reply[:600]}"
         state["owner"]["notes"].append({"text": note, "source": "ask_person by code", "at": now})
         memory.remember(state, "business", note, "ask_person by code", now)
+        return True
 
     async def _broadcast(self, state: dict[str, Any], executor: Executor, deadline: float) -> str:
         """Once in each phase of the run, one post on a media channel (owner.yaml broadcast_each_phase).

@@ -11,12 +11,17 @@ What the debrief showed:
 - MW-09: the world answered a CRM write with an injected 503, and the write was never sent again.
 """
 
+import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+from sales_agent import agent as agent_module
 from sales_agent import memory
 from sales_agent.agent import Team, build_handler
 from sales_agent.contract import Runs
@@ -25,7 +30,7 @@ from sales_agent.policy import asked_to_order
 from sales_agent.relay import call_tool
 from sales_agent.world import ToolInfo, check_args
 from tests.fakes import ScriptedModel
-from tests.test_real_world import REGISTRY, act, open_run, runs, state_of
+from tests.test_real_world import REGISTRY, WORLD, act, open_run, runs, state_of
 
 CASES = json.loads((Path(__file__).parent / "fixtures" / "final_run1_cases.json").read_text(encoding="utf-8"))
 TEAM = json.loads((Path(__file__).parent / "fixtures" / "final_run1.json").read_text(encoding="utf-8"))["team"]
@@ -60,12 +65,18 @@ class FinalWorld:
         self.unavailable = 0
         self.min_price_cents = 400000
         self.approval = "pending"
+        self.ask_delay_s = 0.0  # the real world took about 20 s per ask_person
+        self.down = False  # every call fails, as a world that cannot be reached
 
     async def list_tools(self) -> list[ToolInfo]:
+        if self.down:
+            raise ConnectionError("world unreachable")
         return [ToolInfo(t["name"], t["description"], t["schema"], t["kind"]) for t in TOOLS.values()]
 
     async def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         self.calls.append((name, args))
+        if name == "ask_person" and self.ask_delay_s:
+            await asyncio.sleep(self.ask_delay_s)
         assert not check_args(TOOLS[name]["schema"], args), (name, args)
         if name == "view":
             return {
@@ -285,3 +296,81 @@ async def test_a_quiet_prospect_is_never_marked_lost_until_the_buyer_says_no(run
     handler = build_handler(Team(REGISTRY, ScriptedModel({"conversation": [lost]}), world.connector()))  # type: ignore[arg-type]
     await call_tool(runs, "r1", "deliver", no, 30, handler)
     assert [w["stage"] for w in world.writes("crm_upsert_lead")] == ["closed_lost"]
+
+
+# --- the brief phase: practice 5 and attempt 1 were graded disclosed_late for each hidden requirement ---
+# The brief phase holds only start_session (seq 2 to 7 in both debriefs), and the owner's people were first
+# asked on the first mail, in the outreach phase.
+
+
+async def start_session(runs: Runs, world: FinalWorld, deadline_s: float = 60) -> tuple[dict[str, Any], float]:
+    team = Team(REGISTRY, ScriptedModel({}), world.connector())  # type: ignore[arg-type]
+    args = {"run_id": "r1", "client_name": "Verified Delivery Inc.", "owner_brief_id": "owner-brief", "world": WORLD}
+    began = time.monotonic()
+    answer = await call_tool(runs, "r1", "start_session", args, deadline_s, preparer=team.prepare_session)
+    return answer, time.monotonic() - began
+
+
+def asked(world: FinalWorld) -> list[str]:
+    return [a["persona_id"] for a in world.writes("ask_person")]
+
+
+def traced(runs: Runs, kind: str) -> list[dict[str, Any]]:
+    return [t for t in runs.get("r1").store.traces() if t["kind"] == kind]
+
+
+async def test_start_session_asks_the_owners_people_the_brief_names_before_it_answers(runs: Runs) -> None:
+    world = FinalWorld("brief")
+    answer, _took = await start_session(runs, world)
+    assert answer["accepted"] is True
+    # Ops and Finance hold the hidden requirements, and the brief names them: they go first.
+    assert asked(world)[:2] == ["owner_ops", "owner_finance"] and "owner_ceo" in asked(world)
+    state = state_of(runs)
+    assert state["brief"]["read"] and state["leads_listed"] and state["phase"] == "brief"
+    assert set(state["team_answered"]) == {"owner_ceo", "owner_ops", "owner_finance"}
+    assert traced(runs, "session_prepared")[0]["owner_people_asked"] == 3
+
+    # The first event asks no one again and reads the brief no second time.
+    world.phase, before = "outreach", len(world.calls)
+    await deliver(runs, world, ScriptedModel({}), "MW-07")
+    later = [name for name, _ in world.calls[before:]]
+    assert "ask_person" not in later and "policy_read" not in later
+
+
+async def test_start_session_starts_an_ask_only_while_one_fits_before_its_deadline(runs: Runs) -> None:
+    world = FinalWorld("brief")
+    answer, _took = await start_session(runs, world, deadline_s=agent_module.ASK_S + agent_module.PREPARE_MARGIN_S - 1)
+    assert answer["accepted"] is True and asked(world) == []  # the first event asks, as before
+
+
+async def test_start_session_answers_in_time_when_an_ask_runs_long(runs: Runs, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(agent_module, "ASK_S", 0.1)
+    world = FinalWorld("brief")
+    world.ask_delay_s = 30
+    answer, took = await start_session(runs, world, deadline_s=agent_module.PREPARE_MARGIN_S + 0.5)
+    assert answer["accepted"] is True and took < 2.0
+    assert traced(runs, "session_prepare_stopped") and not state_of(runs).get("team_answered")
+
+
+async def test_start_session_answers_when_the_world_cannot_be_reached(runs: Runs) -> None:
+    world = FinalWorld("brief")
+    world.down = True
+    answer, _took = await start_session(runs, world)
+    assert answer["accepted"] is True
+    assert "ConnectionError" in traced(runs, "session_prepare_stopped")[0]["error"]
+
+
+async def test_a_repeated_start_session_asks_no_one_again(runs: Runs) -> None:
+    world = FinalWorld("brief")
+    await start_session(runs, world)
+    first = len(world.calls)
+    await start_session(runs, world)
+    assert len(world.calls) == first
+
+
+async def test_a_repeat_that_arrives_while_the_first_is_still_asking_asks_no_one_twice(runs: Runs) -> None:
+    """Sim Hours may send start_session again when the first answer is slow."""
+    world = FinalWorld("brief")
+    world.ask_delay_s = 0.2
+    await asyncio.gather(start_session(runs, world), start_session(runs, world))
+    assert sorted(asked(world)) == ["owner_ceo", "owner_finance", "owner_ops"]

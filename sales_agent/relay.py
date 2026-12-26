@@ -18,7 +18,7 @@ from mcp.client.session import ClientSession
 from sales_agent import contract
 from sales_agent.agent import Team, build_handler, handle_event
 from sales_agent.config import LOG_DIR, load_env
-from sales_agent.contract import ContractError, EventHandler, Runs
+from sales_agent.contract import ContractError, EventHandler, Runs, SessionPreparer
 from sales_agent.llm import ModelGateway
 from sales_agent.mcp_util import open_session, tool_output
 from sales_agent.registry import load_registry
@@ -66,13 +66,17 @@ async def call_tool(
     args: dict[str, Any],
     deadline_s: float,
     handler: EventHandler = handle_event,
+    preparer: SessionPreparer | None = None,
 ) -> dict[str, Any]:
     """Route one contract call to its handler. Shared by the relay and the tests."""
     if tool == "describe":
         return contract.describe(args)
     run = runs.get(run_id or args.get("run_id"))
     if tool == "start_session":
-        return contract.start_session(run, args)
+        answer = contract.start_session(run, args)
+        if preparer is not None:
+            await preparer(run, deadline_s)  # bounded by deadline_s: its own errors never fail the answer
+        return answer
     if tool == "deliver":
         return await contract.deliver(run, args, deadline_s, handler)
     if tool == "status":
@@ -83,10 +87,18 @@ async def call_tool(
 
 
 class RelayWorker:
-    def __init__(self, url: str, key: str, handler: EventHandler = handle_event, runs: Runs | None = None) -> None:
+    def __init__(
+        self,
+        url: str,
+        key: str,
+        handler: EventHandler = handle_event,
+        runs: Runs | None = None,
+        preparer: SessionPreparer | None = None,
+    ) -> None:
         self.url = url
         self.key = key
         self.handler = handler
+        self.preparer = preparer
         self.runs = runs or Runs()
         self.in_flight: set[str] = set()
         self.session: ClientSession | None = None
@@ -112,6 +124,7 @@ class RelayWorker:
                     item.get("args") or {},
                     deadline_s,
                     self.handler,
+                    self.preparer,
                 )
                 return {"output": output}
             if kind == "webhook":
@@ -199,7 +212,9 @@ def main() -> None:
     for error in registry.errors:
         log.warning("registry: %s", error)
     team = Team(registry, ModelGateway(env))
-    worker = RelayWorker(env["SIMHOURS_RELAY_URL"], env["SIMHOURS_RELAY_KEY"], build_handler(team))
+    worker = RelayWorker(
+        env["SIMHOURS_RELAY_URL"], env["SIMHOURS_RELAY_KEY"], build_handler(team), preparer=team.prepare_session
+    )
     asyncio.run(worker.run_forever())
 
 

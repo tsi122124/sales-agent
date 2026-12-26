@@ -74,6 +74,7 @@ class Run:
 
 # The agent's work for one event: (run, deliver args, seconds left) -> outcome.
 EventHandler = Callable[[Run, dict[str, Any], float], Coroutine[Any, Any, Outcome]]
+SessionPreparer = Callable[[Run, float], Coroutine[Any, Any, None]]
 
 
 class Runs:
