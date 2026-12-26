@@ -14,6 +14,10 @@ follow_up_cap_per_week: 2
 lead_every_days: 2
 # Pending approvals read per tick or chat event, in code, with no model call.
 approval_polls_per_event: 5
+# Once in each phase of the run, code posts one update on a media channel no person owns (LinkedIn
+# first, never an email list). It holds only evidence catalogue claims, word for word, with their IDs,
+# and no price, so an owner change can never leave a stale price in public. It goes through the policy.
+broadcast_each_phase: true
 # Asked by code, once, to each of the owner's own people in the world, with their suggested questions,
 # before any agent acts. A person tells what they know only when asked about it, so these name the
 # topics the Owner Brief says to check before committing: start dates, capacity, discounts, conditions.

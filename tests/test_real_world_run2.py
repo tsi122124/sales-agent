@@ -165,8 +165,9 @@ async def test_p1_closes_in_two_model_steps_with_every_write_checked(runs: Runs)
     answer = await deliver(runs, world, model, event("p1-mail"))
     assert answer["status"] == "handled"
     assert len(model.calls) == 2
-    for tool in ("calendar_book_call", "crm_submit_delivery_order", "world_channel_send", "crm_upsert_lead"):
+    for tool in ("calendar_book_call", "crm_submit_delivery_order", "world_channel_send"):
         assert len(world.writes(tool)) == 1, tool
+    assert not world.writes("crm_upsert_lead")  # the order set pilot_ordered; run 3's world refused the upsert
     steps = [t for t in runs.get("r1").store.traces() if t["kind"] == "agent_step"]
     assert [s["step"] for s in steps] == [0, 1]
 

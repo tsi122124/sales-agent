@@ -57,6 +57,40 @@ DELEGATE = "Hand one task to a specialist. args: agent (research, outreach, conv
 
 
 MAX_BATCH = 5
+BROADCAST_S = 5.0  # a view read and one send
+BROADCAST_CLAIMS = 3
+MEDIA_FORMATS = ["text", "thread", "document"]  # formats a post of plain words fits, in order of preference
+CATALOGUE_LINE = re.compile(r"^\s*[-*]\s*([a-z0-9][a-z0-9._-]*):\s*(.+?)\s*$", re.MULTILINE)
+
+
+def evidence_claims(brief: dict[str, Any]) -> list[tuple[str, str]]:
+    """(evidence id, claim) for each catalogue line, word for word. A claim stops before its NOTE, and a
+    line that still says what we do not do is left out: a post says only what the evidence shows."""
+    ids = set(brief.get("evidence_ids") or [])
+    claims = []
+    for evidence_id, text in CATALOGUE_LINE.findall(brief.get("evidence_text", "")):
+        claim = re.split(r"\s+NOTE:", text)[0].strip()
+        if evidence_id in ids and claim and not re.search(r"\bnot\b", claim, re.IGNORECASE):
+            claims.append((evidence_id, claim))
+    return claims
+
+
+def broadcast_channel(state: dict[str, Any]) -> tuple[str, str] | None:
+    """A media channel no person owns, LinkedIn first, and a plain-words format it accepts. An email list
+    is never used: it may reach people who opted out, and cold email is one-to-one work."""
+    details = state.get("channel_details") or {}
+
+    def label(channel: str) -> str:
+        return f"{channel} {details.get(channel, {}).get('kind', '')}".lower()
+
+    media = [c for c, owner in (state.get("channels") or {}).items() if not owner and "email" not in label(c)]
+    media.sort(key=lambda c: "linkedin" not in label(c))
+    for channel in media:
+        formats = details.get(channel, {}).get("formats") or ["text"]
+        chosen = next((f for f in MEDIA_FORMATS if f in formats), None)
+        if chosen:
+            return channel, chosen
+    return None
 
 
 def batch_of(action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -221,11 +255,13 @@ class Team:
         if args["kind"] in ("tick", "chat.message"):
             await self._poll_approvals(state, executor)
         agent, task, prospect = self._route(state, args, note)
-        if agent is None:
-            return note or f"{args['kind']}: nothing needs action."
-        summary = await self._run_agent(run, state, executor, agent, args, task, prospect, deadline, depth=0)
+        summary = ""
+        if agent is not None:
+            done = await self._run_agent(run, state, executor, agent, args, task, prospect, deadline, depth=0)
+            summary = f"{agent.id}: {done}"
+        posted = await self._broadcast(state, executor, deadline)
         run.store.save_state(state)
-        return f"{note} {agent.id}: {summary}".strip()
+        return " ".join(filter(None, [note, summary, posted])) or f"{args['kind']}: nothing needs action."
 
     def _code_first(self, run: Run, state: dict[str, Any], args: dict[str, Any]) -> str:
         """The parts of each event that code decides, before any model sees it. Runs once per
@@ -443,6 +479,42 @@ class Team:
             note = f"{pid} (owner's side), asked '{question}', said: {reply[:600]}"
             state["owner"]["notes"].append({"text": note, "source": "ask_person by code", "at": now})
             memory.remember(state, "business", note, "ask_person by code", now)
+
+    async def _broadcast(self, state: dict[str, Any], executor: Executor, deadline: float) -> str:
+        """Once in each phase of the run, one post on a media channel (owner.yaml broadcast_each_phase).
+        Code writes it from the brief alone: catalogue claims word for word, each with its evidence ID
+        (written rule R9: media posts stay with verified evidence). It goes through the same policy and
+        outbox as every other write. It runs after the event's own work, so it never takes its time."""
+        if not self.registry.owner.broadcast_each_phase or deadline - time.monotonic() < BROADCAST_S:
+            return ""
+        sender = next((t for t in executor.tools.values() if t.kind == "message" and "channel_send" in t.name), None)
+        viewer = executor.tools.get("view")
+        if sender is None or viewer is None or viewer.schema.get("required"):
+            return ""
+        if state.get("phase_event") != executor.event_id:  # the phase can move with any event
+            await executor.act("code", viewer.name, {})
+        phase, posted = state.get("phase"), state.setdefault("broadcast_phases", [])
+        picked, claims = broadcast_channel(state), evidence_claims(state["brief"])
+        if not phase or phase in posted or picked is None or not claims:
+            return ""
+        posted.append(phase)
+        start = (len(posted) - 1) * BROADCAST_CLAIMS  # each phase shows the next claims
+        chosen = [claims[(start + i) % len(claims)] for i in range(min(BROADCAST_CLAIMS, len(claims)))]
+        body = "What we can show, each backed by an evidence file:\n" + "\n".join(
+            f"- {claim} [{evidence_id}]" for evidence_id, claim in chosen
+        )
+        channel, kind = picked
+        result = await executor.act(
+            "code",
+            sender.name,
+            {"channel_id": channel, "format": kind, "payload": {"body": body}, "evidence_refs": [e for e, _ in chosen]},
+            target=f"broadcast:{phase}",
+        )
+        sent = bool(result.get("done"))
+        executor.run.store.trace(
+            executor.event_id, "broadcast", phase=phase, channel=channel, sent=sent, outcome=compact(result, 600)
+        )
+        return f"Sent the {phase} update on {channel}." if sent else ""
 
     def _from_team(self, payload: Any) -> bool:
         """True when a chat message comes from the owner's own people (by sender, never by its text)."""

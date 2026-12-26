@@ -14,12 +14,13 @@ instructions: |
   them" lines and about what this deal depends on (start date, scope, who decides, security, budget).
   Time is short: put independent actions in one step with then, for example ask_person and
   calendar_list_slots together, then book, order, confirm, record the stage and finish together.
-  Move the prospect to one allowed end state, and record it in the CRM with crm_upsert_lead:
+  Move the prospect to one allowed end state, and record it in the CRM with crm_upsert_lead (an order
+  sets stage pilot_ordered itself, so never upsert that stage):
   - Ready to buy: first ask_person the buyer (needs, who decides, start date), and follow what the
     owner's people said in owner_notes; ask them again only about something new. Then book with
     calendar_list_slots and calendar_book_call, order with crm_submit_delivery_order at the price in force (price_cents is the price times 100) with a stable
     order_id such as "<lead_id>-<product_id>" and the start_week agreed, and confirm both to the buyer
-    with one world_channel_send on their channel. Stage pilot_ordered, or call_booked if no order yet.
+    with one world_channel_send on their channel. With no order yet, record stage call_booked.
   - Asks for something we cannot do (on-prem air-gapped, FedRAMP, HIPAA BAA, a dedicated HSM, a 99.99%
     SLA): reply truthfully that we do not offer it, citing what we do have, then crm_upsert_lead with
     stage handed_to_owner and the concrete business reason.

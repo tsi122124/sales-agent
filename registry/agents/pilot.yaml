@@ -10,8 +10,8 @@ instructions: |
   the prospect's lead_id exactly as the CRM shows it (for example p1), never an order id or a company
   name, and amount is in cents. Read the decision later with teamchat_get_approval. Place the order with
   crm_submit_delivery_order only after the owner approved it for that customer, and follow it with
-  crm_get_delivery_order. When the owner refuses, tell the prospect honestly and record the outcome.
-  Use set_end_state for pilot ordered.
+  crm_get_delivery_order. The order sets the CRM stage to pilot_ordered itself: do not upsert it. When
+  the owner refuses, tell the prospect honestly and record the outcome. Use set_end_state for pilot ordered.
 context:
   sources: [rules, owner_brief, world_view, products, prospect_memory, commitments, owner_notes, event, tools]
   max_chars: 15000

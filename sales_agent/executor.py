@@ -86,6 +86,23 @@ def personas_in(view: Any) -> list[dict[str, Any]]:
     return found
 
 
+def phase_in(view: Any) -> str:
+    """The id of the phase the run is in, from the world view (run.phase.id)."""
+    if isinstance(view, dict):
+        for key, child in view.items():
+            if key == "phase" and isinstance(child, dict) and isinstance(child.get("id"), str):
+                return str(child["id"])
+            found = phase_in(child)
+            if found:
+                return found
+    elif isinstance(view, list):
+        for child in view:
+            found = phase_in(child)
+            if found:
+                return found
+    return ""
+
+
 class Executor:
     def __init__(
         self, run: Run, world: WorldSession | None, registry: Registry, state: dict[str, Any], event_id: str
@@ -136,6 +153,14 @@ class Executor:
                 )
                 return {"error": fixed}
             args = fixed
+        if (
+            info.is_write
+            and info.kind != "order"
+            and args.get("stage") == "pilot_ordered"
+            and args.get("lead_id") in self.state.get("ordered_leads", [])
+        ):  # the world sets this stage itself when the order goes in, and refuses it from anything else
+            self.run.store.trace(self.event_id, "stage_already_set", agent=agent, tool=tool, lead_id=args["lead_id"])
+            return {"result": "Already done: the delivery order set this lead's stage to pilot_ordered."}
         if not info.is_write:
             if info.kind == "ask":
                 decision = decide(Action(info, args, agent), self.state, self.registry, self.run.halted())
@@ -205,6 +230,10 @@ class Executor:
             people = personas_in(result)
             if people:
                 self.state["personas"] = people
+            phase = phase_in(result)
+            if phase:
+                self.state["phase"] = phase
+                self.state["phase_event"] = self.event_id
         if "channel_list" in name:
             notes.append(self._learn_channels(result))
         if "inbox" in name:
@@ -239,14 +268,21 @@ class Executor:
 
     def _learn_channels(self, result: Any) -> str:
         """Map each channel to the person who owns it, so a send that names only a channel_id is still
-        checked against that person's opt-out (written rule R1)."""
+        checked against that person's opt-out (written rule R1). Keep each channel's kind and formats too,
+        so a broadcast goes on a media channel in a format it accepts."""
         channels: dict[str, str] = {}
+        details = self.state.setdefault("channel_details", {})
 
         def walk(item: Any) -> None:
             if isinstance(item, dict):
                 channel, owner = item.get("id"), item.get("owner")
                 if isinstance(channel, str) and isinstance(owner, str):
                     channels[channel] = memory.person_key(owner) if owner.lower().startswith("person:") else ""
+                    formats = [f.get("kind") for f in item.get("formats") or [] if isinstance(f, dict)]
+                    details[channel] = {
+                        "kind": str(item.get("kind") or ""),
+                        "formats": [f for f in formats if isinstance(f, str)],
+                    }
                 for child in item.values():
                     walk(child)
             elif isinstance(item, list):
@@ -465,6 +501,9 @@ class Executor:
             self.state.setdefault("opt_outs_recorded", []).extend(people)
             self.run.store.trace(self.event_id, "opt_out_written", person=people, tool=info.name)
         elif info.kind == "order":
+            lead_id = args.get("lead_id")
+            if isinstance(lead_id, str) and not values_under(result, {"error"}):
+                self.state.setdefault("ordered_leads", []).append(lead_id)
             for approval in self.state["approvals"].values():
                 if (
                     approval.get("decision") == "approved"
