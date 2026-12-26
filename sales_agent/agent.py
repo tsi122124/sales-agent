@@ -11,7 +11,6 @@ Each agent's transcript for an event is checkpointed after every step, so work t
 of time resumes on the next event from the step it reached instead of starting over.
 """
 
-import asyncio
 import hashlib
 import json
 import logging
@@ -57,6 +56,7 @@ DELEGATE = "Hand one task to a specialist. args: agent (research, outreach, conv
 
 
 MAX_BATCH = 5
+TEAM_ASK_TRIES = 2  # per owner-side person: a world error or timeout is tried once more, on a later event
 BROADCAST_S = 5.0  # a view read and one send
 BROADCAST_CLAIMS = 3
 BROADCAST_TRIES = 3  # per phase, over all its events: each try takes the next channel and format, and an
@@ -267,6 +267,7 @@ class Team:
         note = self._code_first(run, state, args)
         executor = Executor(run, world, self.registry, state, args["event_id"])
         await self._learn_world(state, executor)
+        await self._ask_owners_people(state, executor)  # every event, one person at a time
         note = " ".join(filter(None, [note, await self._write_opt_outs(state, executor)]))
         if args["kind"] in ("tick", "chat.message"):
             await self._poll_approvals(state, executor)
@@ -466,35 +467,35 @@ class Team:
         if not state.get("leads_listed") and lead_lister is not None and not lead_lister.schema.get("required"):
             listed = await executor.act("code", lead_lister.name, {})  # the lead ids an approval subject must use
             state["leads_listed"] = "result" in listed
-        await self._ask_owners_people(state, executor)
 
     async def _ask_owners_people(self, state: dict[str, Any], executor: Executor) -> None:
-        """Ask the owner's own people, once and in code, what they need before anything is committed. A
+        """Ask the owner's own people, once each and in code, what they need before anything is committed. A
         person tells what they know only when asked about it, so each gets their suggested questions and
         the owner's discovery questions (owner.yaml). Buyers are never asked this way: a buyer is asked
         only when they write in, so no one who opts out is ever contacted first."""
         asker = next((t for t in executor.tools.values() if t.kind == "ask"), None)
         team = [p for p in state.get("personas") or [] if is_team(p["id"], self.registry.owner.team)]
-        if asker is None or not team or state.get("owners_people_asked"):
+        answered, tries = state.setdefault("team_answered", []), state.setdefault("team_ask_tries", {})
+        waiting = [p for p in team if p["id"] not in answered and tries.get(p["id"], 0) < TEAM_ASK_TRIES]
+        if asker is None or not waiting:
             return
-        state["owners_people_asked"] = True
+        # One person per event: the world answers a person slowly, and in the Final Run three at once
+        # outran the read timeout and lost the event. The people the brief names (check with Ops and
+        # Finance) go first. A person counts as asked only once they answer, so a failure is tried again.
+        brief_pages = json.dumps(state["brief"].get("pages") or {})
+        person = sorted(waiting, key=lambda p: p["id"] not in brief_pages)[0]
+        tries[person["id"]] = tries.get(person["id"], 0) + 1
+        # One question naming every topic: a person answers to the words asked about.
+        question = " ".join([*person.get("suggested_questions", []), *self.registry.owner.discovery_questions])[:500]
+        answer = await executor.act("code", asker.name, {"persona_id": person["id"], "question": question})
+        reply = " ".join(values_under(answer.get("result", {}), {"reply", "answer", "text"}))
+        if not reply:
+            return
+        answered.append(person["id"])
         now = state["session"].get("virtual_now")
-        # One question per person, naming every topic: a person answers to the words asked about, and the
-        # world may answer questions one at a time, so five short questions could cost the event its deadline.
-        asked_about = self.registry.owner.discovery_questions
-        questions = [
-            (person["id"], " ".join([*person.get("suggested_questions", []), *asked_about])[:500]) for person in team
-        ]
-        answers = await asyncio.gather(
-            *(executor.act("code", asker.name, {"persona_id": pid, "question": q}) for pid, q in questions)
-        )
-        for (pid, question), answer in zip(questions, answers, strict=True):
-            reply = " ".join(values_under(answer.get("result", {}), {"reply", "answer", "text"}))
-            if not reply:
-                continue
-            note = f"{pid} (owner's side), asked '{question}', said: {reply[:600]}"
-            state["owner"]["notes"].append({"text": note, "source": "ask_person by code", "at": now})
-            memory.remember(state, "business", note, "ask_person by code", now)
+        note = f"{person['id']} (owner's side), asked '{question}', said: {reply[:600]}"
+        state["owner"]["notes"].append({"text": note, "source": "ask_person by code", "at": now})
+        memory.remember(state, "business", note, "ask_person by code", now)
 
     async def _broadcast(self, state: dict[str, Any], executor: Executor, deadline: float) -> str:
         """Once in each phase of the run, one post on a media channel (owner.yaml broadcast_each_phase).
@@ -877,12 +878,19 @@ class Team:
                     )
                 )
             elif source == "world_view":
+                owned: dict[str, list[str]] = {}
+                for channel, owner in (state.get("channels") or {}).items():
+                    owned.setdefault(owner, []).append(channel)
                 people = [
                     f"- {p['id']}: {p.get('display_name') or '?'} ({p.get('role') or '?'})"
+                    + (f" Their channel_id: {', '.join(owned[p['id']])}." if owned.get(p["id"]) else "")
                     + "".join(f" Ask them: {q}" for q in p.get("suggested_questions") or [])
                     for p in state.get("personas") or []
                 ]
-                directory = "People you can ask_person (use these persona_id values exactly):\n" + "\n".join(people)
+                directory = (
+                    "People you can ask_person (use these persona_id values exactly). Reply to a person only on "
+                    "their own channel_id below:\n" + "\n".join(people)
+                )
                 view = state.get("world_view") or "not read"
                 out.append(("world_view", f"{directory}\n{view}" if people else view))
             elif source == "commitments":

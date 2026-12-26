@@ -281,6 +281,7 @@ class Executor:
                     formats = [f.get("kind") for f in item.get("formats") or [] if isinstance(f, dict)]
                     details[channel] = {
                         "kind": str(item.get("kind") or ""),
+                        "handle": str(item.get("handle") or "").lower(),
                         "formats": [f for f in formats if isinstance(f, str)],
                     }
                 for child in item.values():
@@ -413,6 +414,7 @@ class Executor:
             rule=decision.rule,
             reason=decision.reason,
             recipients=decision.recipients,
+            args=None if decision.may_proceed else compact(use_args, 1500),  # what was refused, to learn from
         )
         if not decision.may_proceed:
             return {"refused": decision.tier, "rule": decision.rule, "reason": decision.reason}

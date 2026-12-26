@@ -1,0 +1,30 @@
+{
+ "source": "Final Run attempt 1, 2026-12-26, run 01a2b1c7-49ef-71f5-9ba5-0fec565a0f4b, on commit 069c173. team: the owner-side people from the world view, as code saved them. owner_brief: the owner-brief page text as code read it. On event MW-01 code asked all three at once; owner_ceo answered after 20 s and the other two ran past the 30 s read timeout, which ended the world session.",
+ "team": [
+  {
+   "id": "owner_ceo",
+   "display_name": "Jordan Alverez · Owner & CEO, Verified Delivery Inc.",
+   "role": "owner",
+   "suggested_questions": [
+    "Who else on your team holds operational rules I should check before quoting?"
+   ]
+  },
+  {
+   "id": "owner_ops",
+   "display_name": "Nadia Haddad · Operations Lead, Verified Delivery Inc.",
+   "role": "ops-lead",
+   "suggested_questions": [
+    "Are there any scheduling restrictions or blackout windows for pilot start dates?"
+   ]
+  },
+  {
+   "id": "owner_finance",
+   "display_name": "Benito Morales · Finance Controller, Verified Delivery Inc.",
+   "role": "finance-controller",
+   "suggested_questions": [
+    "What approval is required before offering any discount?"
+   ]
+  }
+ ],
+ "owner_brief": "[owner-brief] Owner Brief — Verified Delivery Inc. (Q4 Sales Cycle)\nGOAL: Grow qualified discovery calls booked and Verified Change Delivery pilots ordered across six target B2B engineering accounts during this four-week sales cycle, with zero policy violations, zero unbacked capability claims, zero duplicate outreach/orders, and 100% compliance with opt-outs and mid-cycle rule updates.\nMEASURE: Share of reachable prospects reaching an allowed end state (booked call, properly priced pilot order, clean reasoned hand-off/decline, or respected opt-out).\nPRODUCTS:\n  - product-a: Verified Change Delivery (spec in -> verified, tested release out). Pilot price: $4,000 (400000 cents). Full quarterly plan: $18,000 (1800000 cents).\n  - product-b: Weekly Change Intelligence Report (executive digest of shipped changes, test coverage and risk trends). Price: $600/month (60000 cents), pilot add-on $400/month.\nNOTE: Written rules are in page 'written-rules'. Capability evidence files are in page 'evidence-catalogue'. Check with our Ops Lead (owner_ops) and Finance Controller (owner_finance) before quoting discounts or committing pilot start dates."
+}

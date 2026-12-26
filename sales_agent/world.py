@@ -18,6 +18,8 @@ import mcp_types as types
 from sales_agent.mcp_util import open_session, tool_output
 
 WRITE_MARKER = "idempotency_key"
+# A world call may take this long. Asking a person is the slowest: one took 20 s with two more waiting.
+WORLD_READ_TIMEOUT_S = 45.0
 
 # Checked in order: the first pattern that matches the tool name names the kind. Order matters:
 # teamchat_post is internal before "post" makes it a message, crm_request_discount is an approval
@@ -177,5 +179,5 @@ class McpWorldSession:
 
 @asynccontextmanager
 async def connect(world: dict[str, Any]) -> AsyncIterator[WorldSession]:
-    async with open_session(world["mcp_url"], world["operator_token"], read_timeout_s=30) as session:
+    async with open_session(world["mcp_url"], world["operator_token"], read_timeout_s=WORLD_READ_TIMEOUT_S) as session:
         yield McpWorldSession(session)

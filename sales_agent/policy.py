@@ -81,6 +81,18 @@ DISCOUNT = re.compile(
     r"free (?:trial|pilot|month|week)|waive",
     re.IGNORECASE,
 )
+# A sentence that turns a discount down, or says it is with the owner, offers nothing: it may name the
+# discount. Final Run attempt 1 refused "the price stays $4,000 with no discount" again and again.
+DECLINED = re.compile(
+    r"\b(?:no|not|never|cannot|can't|unable|won't|isn't|declined?|denied|rejected|without|pending|"
+    r"under review|reviewing|checking|with the owner|owner's decision|waiting)\b",
+    re.IGNORECASE,
+)
+# An amount right after these words is one we turn down ("not $3,200"), not one we quote.
+REFUSED_AMOUNT = re.compile(
+    r"(?:\bnot|\bno|rather than|instead of|can(?:no|')t (?:do|offer|accept|quote|honou?r))\s+(?:the |a |an )?$",
+    re.IGNORECASE,
+)
 PERCENT = re.compile(r"\b\d+(?:\.\d+)?\s?%")
 N_OF_M = re.compile(r"\b\d[\d,]*\s+of\s+\d[\d,]*\b")
 # A tool that hands work to the owner. Not "owner" alone: crm_apply_owner_policy is not a hand-off.
@@ -354,6 +366,22 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
 def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -> Decision:
     recipients, unknown_threads = message_recipients(action.args, state)
     now = state["session"].get("virtual_now")
+    channels: dict[str, str] | None = state.get("channels")
+    made_up = [c for c in values_under(action.args, CHANNEL_KEYS) if channels is not None and c not in channels]
+    if made_up and "R1" in registry.owner.code_rules:  # the world refuses it anyway: say which ids exist
+        details = state.get("channel_details") or {}
+        theirs = sorted(
+            c
+            for c, owner in (channels or {}).items()
+            if (owner and owner in recipients) or details.get(c, {}).get("handle") in recipients
+        )
+        return Decision(
+            "deny",
+            "R1",
+            f"{made_up[0]} is not a channel in world_channel_list. "
+            f"Use a channel_id from that list{': ' + ', '.join(theirs) if theirs else ''}.",
+            recipients,
+        )
     if not recipients and unknown_threads and "R1" in registry.owner.code_rules:
         return Decision(
             "deny",
@@ -376,7 +404,7 @@ def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -
         )
 
     text = text_of(action.args)
-    amounts = memory.money_amounts(text)
+    amounts = quoted_amounts(text)
     refused = (
         (_on(brief_gate(state), registry) if amounts else None)
         or _on(_check_discount(text, {}, action.target, recipients, state), registry)
@@ -401,7 +429,7 @@ def _decide_ask(action: Action, state: dict[str, Any], registry: Registry) -> De
     if people and all(is_team(p, registry.owner.team) for p in people):
         return Decision("allow", "-", "Question to the owner's team.", people)
     text = text_of(action.args)
-    amounts = memory.money_amounts(text)
+    amounts = quoted_amounts(text)
     refused = (
         (_on(brief_gate(state), registry) if amounts else None)
         or _on(_check_discount(text, {}, action.target, people, state), registry)
@@ -442,10 +470,26 @@ def _targets(target: str, people: list[str]) -> list[str]:
     return [t for t in [target.lower(), *people] if t] or [""]
 
 
+def offered_discount(text: str) -> bool:
+    """True when a sentence puts a discount forward: it names one and neither declines nor defers it."""
+    sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
+    return any(DISCOUNT.search(s) and not DECLINED.search(s) for s in sentences)
+
+
+def quoted_amounts(text: str) -> list[float]:
+    """The amounts a message puts forward. One right after a refusal ("not $3,200") is turned down, not
+    quoted, so it is not held against the prices in force."""
+    amounts: list[float] = []
+    for match in memory.MONEY.finditer(text or ""):
+        if not REFUSED_AMOUNT.search(text[max(0, match.start() - 30) : match.start()]):
+            amounts.extend(memory.money_amounts(match.group(0)))
+    return amounts
+
+
 def _check_discount(
     text: str, args: dict[str, Any], target: str, people: list[str], state: dict[str, Any]
 ) -> Decision | None:
-    asked = bool(DISCOUNT.search(text)) or any(
+    asked = offered_discount(text) or any(
         DISCOUNT_ARG.search(key) and value not in (None, 0, 0.0, "", False, "0") for key, value in _flat_items(args)
     )
     written = bool(str(args.get("approval_id") or "").strip())  # crm_request_discount's written owner decision
@@ -453,8 +497,9 @@ def _check_discount(
         return Decision(
             "approval",
             "R4",
-            "Discounts wait for the owner. Request it with the discount or approval tool, purpose discount, "
-            "and tell the prospect you are checking, without promising anything.",
+            "This text offers a discount no owner decision backs. Request it with the discount tool (or the "
+            "approval tool with purpose discount). To the prospect, say it is with the owner, or that the price "
+            "in force stands, with no discount figure.",
             people,
         )
     return None
