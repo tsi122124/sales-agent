@@ -116,6 +116,7 @@ Each agent has its own route in `config/routing.json`, with the benchmark or run
 - **Libraries:** the MCP Python SDK (`mcp`), Pydantic, HTTPX, PyYAML, pytest and pytest-asyncio, Ruff and mypy, pinned in `requirements.txt`.
 - **Model evidence:** Artificial Analysis benchmarks and OpenRouter's model and price listings, cited in `config/routing.json`.
 - **Patterns:** the transactional outbox, idempotent receiver, circuit breaker and retry pattern, cited under Design decisions.
+- **My part:** I directed the work and an AI coding agent wrote the code. I set the goals and the budget, chose to keep the owner's rules in settings so they can be changed, asked for regression checks, and decided when to run, fix and stop.
 
 ## Repository layout
 
