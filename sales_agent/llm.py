@@ -64,12 +64,14 @@ CHARS_PER_TOKEN = 3  # real tokenizers average about 4 for English; 3 overestima
 RETRY_PAUSE_S = (0.5, 1.5)  # random, so many clients retrying at once do not hit the provider together
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
 KEY_REFUSED_STATUS = {401, 402, 403}
-SEND_ERRORS = (httpx.HTTPError, ValueError, KeyError, IndexError)
+# TimeoutError is the whole-call limit below. httpx's own timeout limits each read, not the call,
+# and a slow host trickling bytes ran one call to 56 s in the first practice run.
+SEND_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError)
 
 
 def failure_kind(error: Exception) -> str:
     """transient, timeout, blocked or rejected: see the module docstring for what each leads to."""
-    if isinstance(error, httpx.TimeoutException):
+    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
         return "timeout"
     if isinstance(error, httpx.HTTPStatusError):
         status = error.response.status_code
@@ -397,19 +399,23 @@ class ModelGateway:
             self._reserved_by_run[run.run_id] = self._reserved_by_run.get(run.run_id, 0.0) + worst
         started = time.monotonic()
         try:
-            sent = await self.send(model, key, system, user, cap, timeout_s)
+            sent = await asyncio.wait_for(self.send(model, key, system, user, cap, timeout_s), timeout_s)
         except SEND_ERRORS as error:
             kind = failure_kind(error)
             self.breakers.failure(model.name)
             # A paid call that failed on the way back may still have been charged: book the worst case.
+            # A 4xx is the provider refusing the request before any work, which is never charged.
+            refused = isinstance(error, httpx.HTTPStatusError) and 400 <= error.response.status_code < 500
+            booked = 0.0 if refused else worst
+            detail = error.response.text[:300] if isinstance(error, httpx.HTTPStatusError) else ""
             self._record(
                 **base,
                 status="failed",
                 attempt=attempt,
                 failure=kind,
-                reason=repr(error)[:200],
-                cost_usd=round(worst, 8),
-                cost_source="worst_case" if worst else "none",
+                reason=(repr(error)[:200] + (f" body: {detail}" if detail else "")),
+                cost_usd=round(booked, 8),
+                cost_source="refused_by_provider" if refused else ("worst_case" if worst else "none"),
                 seconds=round(time.monotonic() - started, 2),
             )
             return kind
@@ -435,6 +441,26 @@ class ModelGateway:
         )
         self._warn_if_near_limit(run.run_id)
         return Reply(sent.data, model.name, sent.input_tokens, sent.output_tokens, cost)
+
+
+def openrouter_body(model: Model, system: str, user: str, max_tokens: int) -> dict[str, Any]:
+    """The request body. Sampling settings come only from the model's own request in routing.json:
+    with require_parameters, one parameter a model does not support (GPT-6.x and Mistral 5 Flash
+    take no temperature) leaves OpenRouter no endpoint, and it answers 404."""
+    return {
+        **model.request,
+        "model": model.name,
+        "max_tokens": max_tokens,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        # OpenRouter serves a model through many hosts at different prices. These make our listed
+        # price a ceiling OpenRouter enforces, and skip any host that cannot do every parameter sent.
+        "provider": {
+            "max_price": {"prompt": model.usd_per_m_input, "completion": model.usd_per_m_output},
+            "require_parameters": True,
+            "sort": "price",
+        },
+    }
 
 
 async def send_http(model: Model, key: str, system: str, user: str, max_tokens: int, timeout_s: float) -> Sent:
@@ -465,21 +491,7 @@ async def send_http(model: Model, key: str, system: str, user: str, max_tokens: 
         response = await http.post(
             OPENROUTER_URL,
             headers={"Authorization": f"Bearer {key}"},
-            json={
-                **model.request,
-                "model": model.name,
-                "max_tokens": max_tokens,
-                "temperature": 0.2,
-                "response_format": {"type": "json_object"},
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-                # OpenRouter serves a model through many hosts at different prices. These make our listed
-                # price a ceiling OpenRouter enforces, and skip any host that cannot do JSON mode.
-                "provider": {
-                    "max_price": {"prompt": model.usd_per_m_input, "completion": model.usd_per_m_output},
-                    "require_parameters": True,
-                    "sort": "price",
-                },
-            },
+            json=openrouter_body(model, system, user, max_tokens),
         )
         response.raise_for_status()
         body = response.json()

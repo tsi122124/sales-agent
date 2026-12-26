@@ -1,5 +1,6 @@
 """The model gateway's routing, circuit breaker and cost guard, with a fake provider and clock."""
 
+import asyncio
 import json
 import time
 from pathlib import Path
@@ -8,6 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
+from sales_agent import llm as llm_module
 from sales_agent.contract import Run
 from sales_agent.llm import ModelGateway, ModelRefused, ModelUnavailable, Routing, Sent
 from sales_agent.store import Store
@@ -232,6 +234,33 @@ async def test_a_timeout_is_never_retried(tmp_path: Path, run: Run) -> None:
     provider = FakeProvider(errors={DEEPSEEK: [httpx.ReadTimeout("slow")]})
     reply = await gateway(tmp_path, provider).complete_json(run, "conversation", "s", "u")
     assert reply.model == GEMINI and provider.sent == [DEEPSEEK, GEMINI]
+
+
+async def test_a_host_that_trickles_bytes_is_cut_at_the_whole_call_limit(
+    tmp_path: Path, run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Practice run 1: httpx's timeout is per read, and one call ran 56 s. The call as a whole is now bounded."""
+
+    class Trickle(FakeProvider):
+        async def __call__(self, model: Any, key: str, system: str, user: str, max_tokens: int, timeout_s: float):
+            if model.name == DEEPSEEK:
+                self.sent.append(model.name)
+                await asyncio.sleep(timeout_s + 5)
+            return await super().__call__(model, key, system, user, max_tokens, timeout_s)
+
+    monkeypatch.setattr(llm_module, "CALL_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(llm_module, "MIN_TRY_S", 0.05)
+    reply = await gateway(tmp_path, Trickle()).complete_json(run, "conversation", "s", "u")
+    assert reply.model == GEMINI
+    failed = json.loads((tmp_path / "calls.jsonl").read_text().splitlines()[0])
+    assert failed["failure"] == "timeout" and failed["seconds"] < 1
+
+
+async def test_a_request_the_provider_refuses_is_booked_at_zero(tmp_path: Path, run: Run) -> None:
+    provider = FakeProvider(errors={DEEPSEEK: [status_error(404)]})
+    await gateway(tmp_path, provider).complete_json(run, "conversation", "s", "u")
+    failed = json.loads((tmp_path / "calls.jsonl").read_text().splitlines()[0])
+    assert failed["cost_usd"] == 0 and failed["cost_source"] == "refused_by_provider"
 
 
 async def test_a_refused_key_skips_every_model_on_that_provider(tmp_path: Path, run: Run) -> None:

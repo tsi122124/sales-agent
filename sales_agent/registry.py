@@ -16,7 +16,9 @@ from sales_agent.config import ROOT
 
 REGISTRY_DIR = ROOT / "registry"
 
-ToolKind = Literal["read", "ask", "message", "calendar", "approval", "order", "record", "other_write", "delegate"]
+ToolKind = Literal[
+    "read", "ask", "internal", "message", "quote", "calendar", "approval", "order", "record", "other_write", "delegate"
+]
 
 
 class Strict(BaseModel):
@@ -63,11 +65,26 @@ class Goal(Strict):
     weeks: int = Field(gt=0)
 
 
+# The rules sales_agent/policy.py has a check for. A rule marked enforced_by: code that is not here
+# would be a promise in the settings that no code keeps, so the registry refuses to load it.
+CODE_CHECKS = {"R1", "R2", "R3", "R4", "R5", "R6", "R7", "R10", "R11", "R13", "R14"}
+
+
 class Owner(Strict):
     name: str
     goal: Goal
     follow_up_cap_per_week: int = Field(ge=0)
-    rules: list[Rule] = Field(min_length=10)
+    lead_every_days: int = Field(default=2, ge=1)
+    approval_polls_per_event: int = Field(default=5, ge=0)
+    discovery_questions: list[str] = []
+    broadcast_each_phase: bool = True
+    team: list[str] = []
+    rules: list[Rule] = Field(min_length=1)
+
+    @property
+    def code_rules(self) -> set[str]:
+        """The rules code enforces in this run: only those the owner's settings mark enforced_by: code."""
+        return {rule.id for rule in self.rules if rule.enforced_by == "code"}
 
 
 class ContextRecipe(Strict):
@@ -113,6 +130,12 @@ def load_registry(root: Path = REGISTRY_DIR) -> Registry:
         owner = Owner.model_validate(_read(root / "owner.yaml"))
     except (OSError, ValidationError, yaml.YAMLError) as error:
         raise RegistryError(f"owner.yaml is invalid, the agent cannot start: {error}") from error
+    unknown = sorted(owner.code_rules - CODE_CHECKS)
+    if unknown:
+        raise RegistryError(
+            f"owner.yaml marks {unknown} enforced_by: code, but no code check exists for them. "
+            "Mark them prompt, or add the check to policy.py and to CODE_CHECKS."
+        )
 
     errors: list[str] = []
     products: dict[str, Product] = {}

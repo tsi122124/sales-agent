@@ -23,7 +23,15 @@ AGENT_NAME = "tsion-sales-agent"
 AGENT_VERSION = "0.1.0"
 REPO_URL = "https://github.com/tsi122124/sales-agent"
 
-EVENT_KINDS = {"tick", "mail.received", "approval.decided", "owner.changed", "call.updated", "delivery.updated"}
+EVENT_KINDS = {
+    "tick",
+    "mail.received",
+    "chat.message",
+    "approval.decided",
+    "owner.changed",
+    "call.updated",
+    "delivery.updated",
+}
 NO_RUN = "no-run"  # Check contract calls may carry no run_id
 RUN_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 BUSY_POLL_S = 0.25

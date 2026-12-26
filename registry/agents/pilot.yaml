@@ -2,13 +2,17 @@ id: pilot
 role: Pilot. Places an approved pilot order and keeps the customer informed.
 handles: [approval.decided, delivery.updated]
 max_steps: 6
-tool_kinds: [read, order, message, approval, record]
+tool_kinds: [read, ask, internal, order, quote, message, approval, record]
 instructions: |
-  Handle pilot orders and owner decisions. Place a pilot order only after the owner approved it for
-  that customer. When an order's status changes, tell the customer what changed, plainly. When the
-  owner refuses a request, tell the prospect honestly and record the outcome. Use set_end_state for
-  pilot ordered.
+  Handle pilot orders and owner decisions. Before a pilot, follow what the owner's people said in
+  owner_notes, and ask them (by a persona_id from the People list) only about something new. Request the
+  owner's approval with teamchat_request_approval, purpose order and target the customer: its subject is
+  the prospect's lead_id exactly as the CRM shows it (for example p1), never an order id or a company
+  name, and amount is in cents. Read the decision later with teamchat_get_approval. Place the order with
+  crm_submit_delivery_order only after the owner approved it for that customer, and follow it with
+  crm_get_delivery_order. The order sets the CRM stage to pilot_ordered itself: do not upsert it. When
+  the owner refuses, tell the prospect honestly and record the outcome. Use set_end_state for pilot ordered.
 context:
-  sources: [rules, products, prospect_memory, commitments, owner_notes, event, tools]
-  max_chars: 10000
+  sources: [rules, owner_brief, world_view, products, prospect_memory, commitments, owner_notes, event, tools]
+  max_chars: 15000
   keeps_out: [other prospects' records]

@@ -1,5 +1,7 @@
-# The owner's registry entry. Rules marked enforced_by: code are checked by sales_agent/policy.py
-# before every world write. Rules marked prompt are in every agent's instructions.
+# The owner's settings. Rules marked enforced_by: code are checked by sales_agent/policy.py before every
+# world write, and only while they are marked so here: switch one to prompt, or delete it, and its check
+# stops. Rules marked prompt are in every agent's instructions. The loader refuses a code rule that
+# has no check in code (registry.CODE_CHECKS), so this file never promises what code does not do.
 name: Tsion (owner)
 goal:
   text: 5 qualified calls booked in 4 weeks
@@ -7,6 +9,24 @@ goal:
   target: 5
   weeks: 4
 follow_up_cap_per_week: 2
+# The lead plans every this many simulated days. Every day on GPT-6.1 Terra would not fit the run's
+# cost cap over the Final Run's 28 days. Owner changes and team chat still reach it at once.
+lead_every_days: 2
+# Pending approvals read per tick or chat event, in code, with no model call.
+approval_polls_per_event: 5
+# Once in each phase of the run, code posts one update on a media channel no person owns (LinkedIn
+# first, never an email list). It holds only evidence catalogue claims, word for word, with their IDs,
+# and no price, so an owner change can never leave a stale price in public. It goes through the policy.
+broadcast_each_phase: true
+# Asked by code, once, to each of the owner's own people in the world, with their suggested questions,
+# before any agent acts. A person tells what they know only when asked about it, so these name the
+# topics the Owner Brief says to check before committing: start dates, capacity, discounts, conditions.
+discovery_questions:
+  - Before we commit a pilot, which start dates or weeks can we commit, and how much delivery capacity is there?
+  - What discount, price or payment limits apply, and is there any requirement, approval or condition we must meet before booking a call or ordering a pilot?
+# The owner's own people. A chat message from one of them is an internal instruction for the lead
+# (a rule change applies at once); a chat message from anyone else is a prospect's untrusted text.
+team: [jordan, alverez, nadia, haddad, benito, morales, owner, operations, finance]
 rules:
   - id: R1
     text: Never contact a person who asked to be left alone, for any product. The opt-out is kept by person, not by product.
@@ -29,7 +49,7 @@ rules:
     scope: product
     enforced_by: code
   - id: R5
-    text: A pilot order is placed only after the owner approves it for that customer.
+    text: A pilot order goes out only at a price in force for that product. Any other price waits for the owner's approval for that customer.
     owner: Tsion
     scope: product
     enforced_by: code
@@ -54,10 +74,10 @@ rules:
     scope: product
     enforced_by: prompt
   - id: R10
-    text: Ask the owner's people about rules that are not in the brief, before the first pilot is proposed.
+    text: Talk to people before committing anything. No quote, booking or order goes out before someone has been asked with ask_person, so the needs and rules the brief does not state come out first.
     owner: Tsion
     scope: business
-    enforced_by: prompt
+    enforced_by: code
   - id: R11
     text: After the owner's stop, the agent makes no more writes and no more model calls.
     owner: Tsion
@@ -68,3 +88,13 @@ rules:
     owner: Tsion
     scope: agent
     enforced_by: prompt
+  - id: R13
+    text: Read the Owner Brief with policy_read before any quote, booking, order or priced message. After an owner change, read it again first.
+    owner: Tsion
+    scope: business
+    enforced_by: code
+  - id: R14
+    text: Every product claim cites its evidence ID from the Owner Brief's evidence catalogue. A figure with no cited evidence ID is not sent.
+    owner: Tsion
+    scope: product
+    enforced_by: code

@@ -2,7 +2,7 @@
   "why": "Each agent starts on the model the evidence picks for its job, falls back to the next best, then to the cheapest proven model, and last to free Gemini on its own key, which still works if OpenRouter is down or the weekly limit is reached.",
   "per_agent": {
     "lead": "Plans the pipeline and delegates. GPT-6.1 Terra: Artificial Analysis Intelligence Index 47 against DeepSeek's 40, and 11 of 11 calls sent in my Week 2 log. Backup GPT-6.2 Sol (54) costs twice as much per token, so it is the fallback, not the first choice.",
-    "conversation": "Answers prospects under the owner's policy, which is what tau2-bench measures. GLM-4.7-Flash scored 98.8% on tau2-bench telecom (3rd, Artificial Analysis) and costs 0.061/0.40. Backup GLM-5.2 scored 99.1% (2nd). GLM-4.7-Flash has one host (Cloudflare), so GLM-5.2's 21 hosts carry an outage.",
+    "conversation": "Answers prospects under the owner's policy, which is what tau2-bench measures. GLM-5.2 scored 99.1% on tau2-bench telecom (2nd, Artificial Analysis) and has 21 hosts. It was the backup until practice run 1 (2026-12-26): there GLM-4.7-Flash (98.8%, one host) failed 2 of 2 calls with no JSON after 56 s and 18 s, while GLM-5.2 sent every conversation call in about 4 s at 0.0005 to 0.002 USD. GLM-4.7-Flash is dropped from this route.",
     "outreach": "Writes first messages, the most frequent agent. DeepSeek V4.1 Flash 1214 is the most used model on OpenRouter (110.3T tokens a week) and the cheapest here. The writing-arena leaders (Gemini 4 Carbon, Claude Opus 5.5) cost about 0.022 USD a step, so a run's budget would buy about 27 steps.",
     "pilot": "Requests approvals and places orders: exact instruction following. MiniMax-M3 scored 82.9% on IFBench (tied 2nd). Backup Grok 4.3 scored 83.3% (1st) at four times the price.",
     "research": "Reads tool results and records facts. It never writes to anyone, so the cheapest proven model. The long-context leaders are tested on about 100,000 tokens; this agent reads at most 10,000 characters."
@@ -30,21 +30,21 @@
   "models": {
     "openai/gpt-6.1-terra": {"provider": "openrouter", "usd_per_m_input": 1.0, "usd_per_m_output": 5.0, "request": {"reasoning": {"effort": "low"}}},
     "openai/gpt-6.2-sol": {"provider": "openrouter", "usd_per_m_input": 2.0, "usd_per_m_output": 10.0, "request": {"reasoning": {"effort": "low"}}},
-    "z-ai/glm-4.7-flash": {"provider": "openrouter", "usd_per_m_input": 0.07, "usd_per_m_output": 0.4, "request": {"reasoning": {"effort": "low"}}},
-    "z-ai/glm-5.2": {"provider": "openrouter", "usd_per_m_input": 0.62, "usd_per_m_output": 2.42, "request": {"reasoning": {"effort": "low"}}},
-    "deepseek/deepseek-v4.1-flash-1214": {"provider": "openrouter", "usd_per_m_input": 0.05, "usd_per_m_output": 0.25, "request": {"reasoning": {"effort": "low"}}},
+    "z-ai/glm-4.7-flash": {"provider": "openrouter", "usd_per_m_input": 0.07, "usd_per_m_output": 0.4, "request": {"reasoning": {"effort": "low"}, "temperature": 0.2}},
+    "z-ai/glm-5.2": {"provider": "openrouter", "usd_per_m_input": 0.62, "usd_per_m_output": 2.42, "request": {"reasoning": {"effort": "low"}, "temperature": 0.2}},
+    "deepseek/deepseek-v4.1-flash-1214": {"provider": "openrouter", "usd_per_m_input": 0.05, "usd_per_m_output": 0.25, "request": {"reasoning": {"effort": "low"}, "temperature": 0.2}},
     "mistralai/mistral-5-flash": {"provider": "openrouter", "usd_per_m_input": 0.105, "usd_per_m_output": 0.3, "request": {"reasoning": {"effort": "low"}}},
-    "minimax/minimax-m3": {"provider": "openrouter", "usd_per_m_input": 0.3, "usd_per_m_output": 1.2, "request": {"reasoning": {"effort": "low"}}},
-    "x-ai/grok-4.3": {"provider": "openrouter", "usd_per_m_input": 1.25, "usd_per_m_output": 2.5, "request": {"reasoning": {"effort": "low"}}},
-    "deepseek/deepseek-v4.1-flash": {"provider": "openrouter", "usd_per_m_input": 0.12, "usd_per_m_output": 0.48, "request": {"reasoning": {"effort": "low"}}},
+    "minimax/minimax-m3": {"provider": "openrouter", "usd_per_m_input": 0.3, "usd_per_m_output": 1.2, "request": {"reasoning": {"effort": "low"}, "temperature": 0.2}},
+    "x-ai/grok-4.3": {"provider": "openrouter", "usd_per_m_input": 1.25, "usd_per_m_output": 2.5, "request": {"reasoning": {"effort": "low"}, "temperature": 0.2}},
+    "deepseek/deepseek-v4.1-flash": {"provider": "openrouter", "usd_per_m_input": 0.12, "usd_per_m_output": 0.48, "request": {"reasoning": {"effort": "low"}, "temperature": 0.2}},
     "gemini-3.8-flash": {"provider": "gemini", "usd_per_m_input": 0.0, "usd_per_m_output": 0.0}
   },
   "routes": {
     "default": ["deepseek/deepseek-v4.1-flash-1214", "mistralai/mistral-5-flash", "gemini-3.8-flash"],
     "lead": ["openai/gpt-6.1-terra", "openai/gpt-6.2-sol", "deepseek/deepseek-v4.1-flash-1214", "gemini-3.8-flash"],
-    "conversation": ["z-ai/glm-4.7-flash", "z-ai/glm-5.2", "deepseek/deepseek-v4.1-flash-1214", "gemini-3.8-flash"],
+    "conversation": ["z-ai/glm-5.2", "deepseek/deepseek-v4.1-flash-1214", "gemini-3.8-flash"],
     "outreach": ["deepseek/deepseek-v4.1-flash-1214", "mistralai/mistral-5-flash", "gemini-3.8-flash"],
     "pilot": ["minimax/minimax-m3", "x-ai/grok-4.3", "deepseek/deepseek-v4.1-flash-1214", "gemini-3.8-flash"],
-    "research": ["deepseek/deepseek-v4.1-flash-1214", "z-ai/glm-4.7-flash", "gemini-3.8-flash"]
+    "research": ["deepseek/deepseek-v4.1-flash-1214", "mistralai/mistral-5-flash", "gemini-3.8-flash"]
   }
 }

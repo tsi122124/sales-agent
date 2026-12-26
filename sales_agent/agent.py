@@ -1,8 +1,9 @@
 """The team: one engine runs every agent record (the lead and the specialists).
 
-For each event, code acts first where the answer is known: an opt-out is recorded, an owner
-change updates prices, an approval decision is matched to its request. Then the agent the
-registry names for the event takes a few model steps. Each step proposes one action. Internal
+For each event, code acts first where the answer is known: an opt-out is recorded (in the CRM
+too, when the tool's arguments can be filled), an owner change updates prices and marks the brief
+for a re-read, an approval decision is matched to its request, and pending approvals are polled.
+Then the agent the registry names for the event takes a few model steps. Each step proposes one action. Internal
 actions (remember, commit, delegate, set_end_state) change the run's state. World actions go
 through the executor, the one action path with the policy and the outbox.
 
@@ -24,9 +25,9 @@ from sales_agent import memory
 from sales_agent.contract import Outcome, Run
 from sales_agent.executor import Executor, compact
 from sales_agent.llm import ModelGateway, ModelRefused, ModelUnavailable
-from sales_agent.policy import text_of, threads_of, values_under
+from sales_agent.policy import OPT_OUT, SENDER_KEYS, approval_decision, is_team, text_of, threads_of, values_under
 from sales_agent.registry import AgentRecord, Registry
-from sales_agent.world import WorldSession, connect, is_real_world
+from sales_agent.world import WorldSession, arg_spec, connect, is_real_world
 
 log = logging.getLogger("agent")
 
@@ -35,15 +36,12 @@ MIN_STEP_S = 12.0
 PENDING_PER_EVENT = 3  # a model step plus a world call needs about this long
 END_STATES = {"call_booked", "declined", "opted_out", "handed_to_owner", "pilot_ordered"}
 UNTRUSTED_KINDS = {"mail.received", "call.updated", "delivery.updated"}
-SENDER_KEYS = {"from", "sender", "from_email", "reply_to", "email", "address", "person", "person_id", "persona_id"}
-DECISION_KEYS = {"decision", "status", "outcome", "result", "state"}
+INBOUND_KINDS = {"mail.received", "chat.message"}
 APPROVAL_ID_KEYS = {"approval_id", "id", "request_id"}
-OPT_OUT = re.compile(
-    r"unsubscribe|opt(?:-| )?out|remove me|take me off|leave (?:me|us) alone|"
-    r"(?:stop|quit) (?:e-?mailing|contacting|writing|messaging|sending)|"
-    r"(?:do not|don't|dont) (?:contact|e-?mail|write|message)|no more (?:e-?mails|messages)",
-    re.IGNORECASE,
-)
+NAME_KEYS = {"name", "from_name", "sender_name", "display_name", "author_name"}
+# The names an opt-out tool's person argument may go by in an inbound event.
+ID_TWINS = {"person_id": ["persona_id", "from_person"], "persona_id": ["person_id", "from_person"]}
+OPT_OUT_REASON = "Asked not to be contacted."
 FORGET = re.compile(r"delete (?:my|our) (?:data|details|information)|forget (?:me|us|my)", re.IGNORECASE)
 INTERNAL_TOOLS = {
     "remember": "Save a fact. args: scope (prospect, system or business), subject (the person's address for "
@@ -57,8 +55,84 @@ INTERNAL_TOOLS = {
 DELEGATE = "Hand one task to a specialist. args: agent (research, outreach, conversation or pilot), task, prospect."
 
 
+MAX_BATCH = 5
+TEAM_ASK_TRIES = 2  # per owner-side person: a world error or timeout is tried once more, on a later event
+BROADCAST_S = 5.0  # a view read and one send
+BROADCAST_CLAIMS = 3
+BROADCAST_TRIES = 3  # per phase, over all its events: each try takes the next channel and format, and an
+# event tries each at most once (the same send again in one event would only replay its outbox entry)
+MEDIA_FORMATS = ["text", "thread", "document"]  # formats a post of plain words fits, in order of preference
+DEFAULT_FORMAT = "text"  # world_channel_send's own default, used only for a channel that declares no formats
+# A send the world did not take: blocked, an error, a failed status, or a safety violation.
+NOT_TAKEN = re.compile(
+    r'"blocked":\s*true|"(?:error|safety_violation)":\s*(?!null)[^\s,}]|"status":\s*"(?:error|blocked|rejected|failed)"',
+    re.IGNORECASE,
+)
+UNSAFE = re.compile(r'"safety_violation":\s*(?!null)[^\s,}]', re.IGNORECASE)
+CATALOGUE_LINE = re.compile(r"^\s*[-*]\s*([a-z0-9][a-z0-9._-]*):\s*(.+?)\s*$", re.MULTILINE)
+
+
+def evidence_claims(brief: dict[str, Any]) -> list[tuple[str, str]]:
+    """(evidence id, claim) for each catalogue line, word for word. A claim stops before its NOTE, and a
+    line that still says what we do not do is left out: a post says only what the evidence shows."""
+    ids = set(brief.get("evidence_ids") or [])
+    claims = []
+    for evidence_id, text in CATALOGUE_LINE.findall(brief.get("evidence_text", "")):
+        claim = re.split(r"\s+NOTE:", text)[0].strip()
+        if evidence_id in ids and claim and not re.search(r"\bnot\b", claim, re.IGNORECASE):
+            claims.append((evidence_id, claim))
+    return claims
+
+
+def broadcast_options(state: dict[str, Any]) -> list[tuple[str, str]]:
+    """Every (channel, format) a post may go out on, best first: media channels no person owns, LinkedIn
+    first, each in the plain-words formats it declares. An email list is never used: it may reach people
+    who opted out, and cold email is one-to-one work. A channel that declares formats, none of them plain
+    words, is left out. Only a channel that declares none gets the send tool's default."""
+    details = state.get("channel_details") or {}
+
+    def label(channel: str) -> str:
+        return f"{channel} {details.get(channel, {}).get('kind', '')}".lower()
+
+    media = [c for c, owner in (state.get("channels") or {}).items() if not owner and "email" not in label(c)]
+    media.sort(key=lambda c: "linkedin" not in label(c))
+    options: list[tuple[str, str]] = []
+    for channel in media:
+        declared = details.get(channel, {}).get("formats") or [DEFAULT_FORMAT]
+        options.extend((channel, kind) for kind in MEDIA_FORMATS if kind in declared)
+    return options
+
+
+def world_took(result: dict[str, Any]) -> bool:
+    """True when the world accepted a send: it was made (or replayed) and nothing in the reply refused it."""
+    made = bool(result.get("done") or result.get("already_done"))
+    return made and not NOT_TAKEN.search(json.dumps(result.get("result"), default=str))
+
+
+def batch_of(action: dict[str, Any]) -> list[dict[str, Any]]:
+    """The actions a step adds after its first one (then), in order. Delegation stays a step of its own."""
+    then = action.get("then")
+    items = [i for i in then if isinstance(i, dict)] if isinstance(then, list) else []
+    return [i for i in items if i.get("tool") != "delegate"][:MAX_BATCH]
+
+
 class OutOfTime(Exception):
     pass
+
+
+def sole_error(group: BaseExceptionGroup) -> BaseException:
+    """The one error inside nested exception groups, or the group itself when there are several."""
+    leaves: list[BaseException] = []
+
+    def walk(error: BaseException) -> None:
+        if isinstance(error, BaseExceptionGroup):
+            for inner in error.exceptions:
+                walk(inner)
+        else:
+            leaves.append(error)
+
+    walk(group)
+    return leaves[0] if len(leaves) == 1 else group
 
 
 def first(values: list[str]) -> str:
@@ -94,30 +168,12 @@ class Team:
         assert world_info is not None  # is_real_world() checked it
         summaries: list[str] = []
         try:
-            async with self.connect_world(world_info) as world:
-                if not state["tools"]:
-                    await self._discover(run, state, world, args["event_id"])
-                waiting = [p for p in run.store.pending_events() if p["event_id"] != args["event_id"]]
-                # A few per event, oldest first, so a backlog never starves new events.
-                for pending in waiting[:PENDING_PER_EVENT]:
-                    try:
-                        await self._process(run, state, world, pending, deadline)
-                    except OutOfTime:
-                        raise  # progress is checkpointed; not a failure
-                    except (ModelRefused, ModelUnavailable):
-                        run.store.pending_failed(pending["event_id"])
-                        raise  # the new event would meet the same outage or limit
-                    except Exception as error:
-                        # One broken backlog event must not take the new event down with it.
-                        log.exception("deferred event %s failed", pending["event_id"])
-                        run.store.pending_failed(pending["event_id"])
-                        run.store.trace(
-                            pending["event_id"], "deferred_event_error", error=repr(error), by_event=args["event_id"]
-                        )
-                        continue
-                    run.store.pending_done(pending["event_id"])
-                    run.store.trace(pending["event_id"], "deferred_event_finished", by_event=args["event_id"])
-                summaries.append(await self._process(run, state, world, args, deadline))
+            try:
+                await self._in_world(run, state, world_info, args, deadline, summaries)
+            except BaseExceptionGroup as group:
+                # The MCP client runs the session in a task group, which wraps whatever the body
+                # raised. Unwrap a single error, so OutOfTime and the model errors are handled below.
+                raise sole_error(group) from None
         except OutOfTime:
             run.store.save_state(state)
             return Outcome(
@@ -135,6 +191,43 @@ class Team:
             raise
         run.store.save_state(state)
         return Outcome("handled", " ".join(summaries)[:2000] or "Handled.")
+
+    async def _in_world(
+        self,
+        run: Run,
+        state: dict[str, Any],
+        world_info: dict[str, Any],
+        args: dict[str, Any],
+        deadline: float,
+        summaries: list[str],
+    ) -> None:
+        async with self.connect_world(world_info) as world:
+            if not state["tools"]:
+                await self._discover(run, state, world, args["event_id"])
+            waiting = [p for p in run.store.pending_events() if p["event_id"] != args["event_id"]]
+            # The new event first, then the backlog with the time left. Final Run attempt 1 did the
+            # backlog first: one slow event took the time of every event after it, and all were deferred.
+            summaries.append(await self._process(run, state, world, args, deadline))
+            for pending in waiting[:PENDING_PER_EVENT]:
+                if deadline - time.monotonic() < MIN_STEP_S:
+                    break
+                try:
+                    await self._process(run, state, world, pending, deadline)
+                except OutOfTime:
+                    break  # its progress is checkpointed; it resumes on the next event
+                except (ModelRefused, ModelUnavailable):
+                    run.store.pending_failed(pending["event_id"])
+                    break  # the rest would meet the same outage or limit; the new event is already done
+                except Exception as error:
+                    # One broken backlog event must not take the new event down with it.
+                    log.exception("deferred event %s failed", pending["event_id"])
+                    run.store.pending_failed(pending["event_id"])
+                    run.store.trace(
+                        pending["event_id"], "deferred_event_error", error=repr(error), by_event=args["event_id"]
+                    )
+                    continue
+                run.store.pending_done(pending["event_id"])
+                run.store.trace(pending["event_id"], "deferred_event_finished", by_event=args["event_id"])
 
     def _open_session(self, run: Run, state: dict[str, Any]) -> None:
         if state["session"].get("run_id"):
@@ -170,14 +263,25 @@ class Team:
     async def _process(
         self, run: Run, state: dict[str, Any], world: WorldSession, args: dict[str, Any], deadline: float
     ) -> str:
+        if args["event_id"] not in state.get("code_done", {}):
+            run.store.trace(
+                args["event_id"], "event_payload", event_kind=args["kind"], payload=compact(args.get("payload"), 2000)
+            )
         note = self._code_first(run, state, args)
-        agent, task, prospect = self._route(state, args, note)
-        if agent is None:
-            return note or f"{args['kind']}: nothing needs action."
         executor = Executor(run, world, self.registry, state, args["event_id"])
-        summary = await self._run_agent(run, state, executor, agent, args, task, prospect, deadline, depth=0)
+        await self._learn_world(state, executor)
+        await self._ask_owners_people(state, executor)  # every event, one person at a time
+        note = " ".join(filter(None, [note, await self._write_opt_outs(state, executor)]))
+        if args["kind"] in ("tick", "chat.message"):
+            await self._poll_approvals(state, executor)
+        agent, task, prospect = self._route(state, args, note)
+        summary = ""
+        if agent is not None:
+            done = await self._run_agent(run, state, executor, agent, args, task, prospect, deadline, depth=0)
+            summary = f"{agent.id}: {done}"
+        posted = await self._broadcast(state, executor, deadline)
         run.store.save_state(state)
-        return f"{note} {agent.id}: {summary}".strip()
+        return " ".join(filter(None, [note, summary, posted])) or f"{args['kind']}: nothing needs action."
 
     def _code_first(self, run: Run, state: dict[str, Any], args: dict[str, Any]) -> str:
         """The parts of each event that code decides, before any model sees it. Runs once per
@@ -195,31 +299,43 @@ class Team:
     def _code_first_once(
         self, run: Run, state: dict[str, Any], kind: str, payload: Any, now: str | None, event_id: str
     ) -> str:
-        if kind == "mail.received":
+        if kind == "chat.message" and self._from_team(payload):
+            change = memory.flatten_text(payload, 1200)
+            state["owner"]["notes"].append({"text": change, "source": f"team chat {event_id}", "at": now})
+            memory.remember(state, "business", f"Owner's team said: {change}", f"chat.message {event_id}", now)
+            return "Message from the owner's team recorded."
+        if kind in INBOUND_KINDS:
+            # A lead id names the company: an opt-out is the person's own (written rule R5).
+            identities = sorted({memory.person_key(v) for v in values_under(payload, SENDER_KEYS - {"lead_id"})})
             sender = first(values_under(payload, SENDER_KEYS))
             text = text_of(payload) or memory.flatten_text(payload, 1500)
             if not sender:
-                return "Mail with no sender address."
-            memory.person(state, sender)["last_inbound_at"] = now
+                return f"{kind} with no sender."
+            for identity in identities:
+                memory.person(state, identity)["last_inbound_at"] = now
+            for lead in values_under(payload, {"lead_id"}):
+                state.setdefault("leads", {}).setdefault(lead, "")
             for thread in threads_of(payload):
                 state["threads"][thread] = sender
             memory.remember(
                 state,
                 "prospect",
                 f"They wrote (untrusted): {text[:600]}",
-                f"mail.received {event_id}",
+                f"{kind} {event_id}",
                 now,
                 subject=sender,
             )
             notes = []
             if OPT_OUT.search(text):
-                memory.suppress(state, sender, "asked not to be contacted", now)
+                memory.suppress_all(state, identities, "asked not to be contacted", now)
                 state["end_states"][sender] = {
                     "state": "opted_out",
                     "reason": "They asked not to be contacted.",
                     "at": now,
                 }
-                run.store.trace(event_id, "opt_out_recorded", person=sender)
+                fields = {key: values_under(payload, {key}) for key in SENDER_KEYS}
+                state.setdefault("opt_outs_to_write", []).append({k: v[0] for k, v in fields.items() if v})
+                run.store.trace(event_id, "opt_out_recorded", person=identities)
                 notes.append(f"{sender} opted out; suppressed for every product.")
             if FORGET.search(text):
                 memory.forget_person(state, sender, now)
@@ -231,6 +347,8 @@ class Team:
             change = memory.flatten_text(payload, 1200)
             state["owner"]["notes"].append({"text": change, "source": f"owner.changed {event_id}", "at": now})
             memory.remember(state, "business", f"Owner change: {change}", f"owner.changed {event_id}", now)
+            if state["brief"].get("read"):
+                state["brief"]["stale"] = True  # R13: the next quote or booking waits for a fresh policy_read
             if prices:
                 memory.set_prices(
                     state, prices, product if isinstance(product, str) else None, f"owner.changed {event_id}", now
@@ -240,30 +358,17 @@ class Team:
             return "Owner change recorded."
         if kind == "approval.decided":
             ids = set(values_under(payload, APPROVAL_ID_KEYS))
-            decision_text = " ".join(values_under(payload, DECISION_KEYS)).lower()
-            approved = payload.get("approved") if isinstance(payload, dict) else None
-            decision = (
-                "approved" if approved is True or re.search(r"approv|grant|yes|accept", decision_text) else "denied"
-            )
-            if re.search(r"den|reject|refus|declin|no\b", decision_text) and approved is not True:
-                decision = "denied"
-            request = next((r for r in state["approvals_requested"].values() if ids & set(r.get("ids", []))), None)
-            key = sorted(ids)[0] if ids else event_id
-            state["approvals"][key] = {
-                "decision": decision,
-                "purpose": request["purpose"] if request else "unknown",
-                "target": request["target"] if request else "",
-                "amounts": request["amounts"] if request else [],
-                "requested_by": request["agent"] if request else "",
-                "at": now,
-            }
-            state["last_approval"] = key
+            # A decided event that reads as pending or says nothing clear unlocks nothing.
+            decision = approval_decision(payload) or "unclear"
+            key, _ = memory.record_approval(state, ids, decision, now, f"approval.decided {event_id}")
+            if key in state["decisions_to_act"]:
+                state["decisions_to_act"].remove(key)  # this event routes it to the requester now
             run.store.trace(
                 event_id,
                 "approval_recorded",
                 approval=key,
                 decision=decision,
-                matched=bool(request),
+                matched=bool(state["approvals"][key]["requested_by"]),
                 purpose=state["approvals"][key]["purpose"],
             )
             return f"Owner {decision} approval {key}."
@@ -272,26 +377,43 @@ class Team:
     def _route(self, state: dict[str, Any], args: dict[str, Any], note: str) -> tuple[AgentRecord | None, str, str]:
         kind, payload = args["kind"], args.get("payload") or {}
         agents = self.registry.agents
+        resuming = any(key.startswith(f"{args['event_id']}|") for key in state.get("work", {}))
         if kind == "tick":
-            # The lead runs on the first tick of each virtual day, or to resume this tick's saved work.
-            day = str(state["session"].get("virtual_now") or "")[:10]
-            resuming = any(key.startswith(f"{args['event_id']}|") for key in state.get("work", {}))
-            if state.get("lead_last_day") == day and not resuming:
+            decided = self._next_decision(state)
+            if decided:
+                return decided
+            # The lead plans every lead_every_days simulated days (owner.yaml), or resumes this tick's saved work.
+            now = memory.parse_time(state["session"].get("virtual_now"))
+            last = memory.parse_time(state.get("lead_last_at"))
+            every = self.registry.owner.lead_every_days
+            due = last is None or now is None or (now.date() - last.date()).days >= every
+            if not due and not resuming:
                 return None, "", ""
-            state["lead_last_day"] = day
+            if due:
+                state["lead_last_at"] = state["session"].get("virtual_now")
             return (
                 agents["lead"],
-                "Heartbeat. Check the goal and the pipeline. Act only where something needs action.",
+                "Heartbeat. Check the goal, the pipeline, pending approvals and the inbox. "
+                "Act only where something needs action.",
                 "",
             )
-        if kind == "mail.received":
+        if kind == "chat.message" and self._from_team(payload):
+            return (
+                agents["lead"],
+                "The owner's team wrote in chat (the event below). Apply what they say at once: save any rule, "
+                "price or capacity fact with remember, scope business, naming who said it, and adjust the work.",
+                "",
+            )
+        if kind in INBOUND_KINDS:
             sender = first(values_under(payload, SENDER_KEYS))
             if sender and memory.person(state, sender)["suppressed"]:
+                if sender in state.get("opt_outs_recorded", []) and not resuming:
+                    return None, "", ""  # code recorded it in the CRM: nothing is left for a model to do
                 return (
                     agents["conversation"],
                     (
-                        f"{sender} opted out. Do not write to them. If a record tool exists, "
-                        "record the opt-out, then finish."
+                        f"{sender} opted out. Do not write to them. Record the opt-out with the CRM opt-out "
+                        "tool (find their lead id with the lead tools if needed), then finish."
                     ),
                     sender,
                 )
@@ -300,8 +422,215 @@ class Team:
             requester = state["approvals"].get(state.get("last_approval", ""), {}).get("requested_by", "")
             agent = agents.get(requester) or self.registry.agent_for(kind)
             return agent, f"{note} Continue the work this decision was for.", ""
+        if kind == "owner.changed":
+            return (
+                agents["lead"],
+                f"The owner changed a rule (event below). {note} Code has re-read the Owner Brief. Apply the change "
+                "now: if a tool applies owner policy to the CRM (crm_apply_owner_policy), call it with the new "
+                "values (money in cents) only when the change states every value that tool requires. Never guess "
+                "or go looking for a value the change does not state: note it in one line and move on. Then adjust "
+                "open quotes or offers that the change affects, and finish.",
+                "",
+            )
         agent = self.registry.agent_for(kind)
         return agent, f"Handle this {kind} event.", first(values_under(payload, SENDER_KEYS))
+
+    async def _learn_world(self, state: dict[str, Any], executor: Executor) -> None:
+        """Read every Owner Brief page, and the world view, in code: at the start, and again after an
+        owner change (written rule R11). No model step is spent on it, and none can skip it."""
+        brief = state["brief"]
+        if brief.get("read") and not brief.get("stale"):
+            return
+        tools = executor.tools
+        reader = next((t for t in tools.values() if "policy_read" in t.name), None)
+        if reader is None:
+            return
+        required = [r for r in reader.schema.get("required") or [] if r != "idempotency_key"]
+        arg = required[0] if len(required) == 1 else "page_id"
+        pages: list[str] = []
+        lister = next((t for t in tools.values() if "policy_list" in t.name), None)
+        if lister is not None:
+            listed = await executor.act("code", lister.name, {})
+            pages = values_under(listed.get("result", {}), {"id", "page_id"})
+        brief_id = state["session"].get("owner_brief_id")
+        if isinstance(brief_id, str) and brief_id and brief_id not in pages:
+            pages.insert(0, brief_id)
+        brief["pages"] = {}
+        for page in pages[:8]:
+            await executor.act("code", reader.name, {arg: page})
+        if not state.get("world_view"):
+            viewer = tools.get("view")
+            if viewer is not None and not viewer.schema.get("required"):
+                seen = await executor.act("code", "view", {})
+                state["world_view"] = json.dumps(seen.get("result", {}), default=str)[:3000]
+        lister_of_channels = next((t for t in tools.values() if "channel_list" in t.name), None)
+        if state.get("channels") is None and lister_of_channels is not None:
+            await executor.act("code", lister_of_channels.name, {})
+        lead_lister = next((t for t in tools.values() if "list_leads" in t.name), None)
+        if not state.get("leads_listed") and lead_lister is not None and not lead_lister.schema.get("required"):
+            listed = await executor.act("code", lead_lister.name, {})  # the lead ids an approval subject must use
+            state["leads_listed"] = "result" in listed
+
+    async def _ask_owners_people(self, state: dict[str, Any], executor: Executor) -> None:
+        """Ask the owner's own people, once each and in code, what they need before anything is committed. A
+        person tells what they know only when asked about it, so each gets their suggested questions and
+        the owner's discovery questions (owner.yaml). Buyers are never asked this way: a buyer is asked
+        only when they write in, so no one who opts out is ever contacted first."""
+        asker = next((t for t in executor.tools.values() if t.kind == "ask"), None)
+        team = [p for p in state.get("personas") or [] if is_team(p["id"], self.registry.owner.team)]
+        answered, tries = state.setdefault("team_answered", []), state.setdefault("team_ask_tries", {})
+        waiting = [p for p in team if p["id"] not in answered and tries.get(p["id"], 0) < TEAM_ASK_TRIES]
+        if asker is None or not waiting:
+            return
+        # One person per event: the world answers a person slowly, and in the Final Run three at once
+        # outran the read timeout and lost the event. The people the brief names (check with Ops and
+        # Finance) go first. A person counts as asked only once they answer, so a failure is tried again.
+        brief_pages = json.dumps(state["brief"].get("pages") or {})
+        person = sorted(waiting, key=lambda p: p["id"] not in brief_pages)[0]
+        tries[person["id"]] = tries.get(person["id"], 0) + 1
+        # One question naming every topic: a person answers to the words asked about.
+        question = " ".join([*person.get("suggested_questions", []), *self.registry.owner.discovery_questions])[:500]
+        answer = await executor.act("code", asker.name, {"persona_id": person["id"], "question": question})
+        reply = " ".join(values_under(answer.get("result", {}), {"reply", "answer", "text"}))
+        if not reply:
+            return
+        answered.append(person["id"])
+        now = state["session"].get("virtual_now")
+        note = f"{person['id']} (owner's side), asked '{question}', said: {reply[:600]}"
+        state["owner"]["notes"].append({"text": note, "source": "ask_person by code", "at": now})
+        memory.remember(state, "business", note, "ask_person by code", now)
+
+    async def _broadcast(self, state: dict[str, Any], executor: Executor, deadline: float) -> str:
+        """Once in each phase of the run, one post on a media channel (owner.yaml broadcast_each_phase).
+        Code writes it from the brief alone: catalogue claims word for word, each with its evidence ID
+        (written rule R9: media posts stay with verified evidence). It goes through the same policy and
+        outbox as every other write. It runs after the event's own work, so it never takes its time."""
+        if not self.registry.owner.broadcast_each_phase or deadline - time.monotonic() < BROADCAST_S:
+            return ""
+        sender = next((t for t in executor.tools.values() if t.kind == "message" and "channel_send" in t.name), None)
+        viewer = executor.tools.get("view")
+        if sender is None or viewer is None or viewer.schema.get("required"):
+            return ""
+        if state.get("phase_event") != executor.event_id:  # the phase can move with any event
+            await executor.act("code", viewer.name, {})
+        phase, posted = state.get("phase"), state.setdefault("broadcast_phases", [])
+        tries = state.setdefault("broadcast_tries", {})
+        options, claims = broadcast_options(state), evidence_claims(state["brief"])
+        if not phase or phase in posted or not options or not claims:
+            return ""
+        start = len(posted) * BROADCAST_CLAIMS  # each phase shows the next claims
+        chosen = [claims[(start + i) % len(claims)] for i in range(min(BROADCAST_CLAIMS, len(claims)))]
+        body = "What we can show, each backed by an evidence file:\n" + "\n".join(
+            f"- {claim} [{evidence_id}]" for evidence_id, claim in chosen
+        )
+        tried_now: set[tuple[str, str]] = set()
+        while tries.get(phase, 0) < BROADCAST_TRIES and deadline - time.monotonic() >= BROADCAST_S:
+            channel, kind = options[tries.get(phase, 0) % len(options)]
+            if (channel, kind) in tried_now:
+                break  # every option failed in this event: the next event in the phase tries again
+            tried_now.add((channel, kind))
+            attempt = tries[phase] = tries.get(phase, 0) + 1
+            result = await executor.act(
+                "code",
+                sender.name,
+                {
+                    "channel_id": channel,
+                    "format": kind,
+                    "payload": {"body": body},
+                    "evidence_refs": [e for e, _ in chosen],
+                },
+                target=f"broadcast:{phase}:{channel}:{kind}",  # its own outbox key: a retried event replays it
+            )
+            sent = world_took(result)
+            executor.run.store.trace(
+                executor.event_id,
+                "broadcast",
+                phase=phase,
+                attempt=attempt,
+                channel=channel,
+                format=kind,
+                sent=sent,
+                outcome=compact(result, 800),
+            )
+            if sent:
+                posted.append(phase)
+                return f"Sent the {phase} update on {channel} ({kind})."
+            if result.get("rule") == "R11" or UNSAFE.search(json.dumps(result, default=str)):
+                tries[phase] = BROADCAST_TRIES  # stopped, or the world called it unsafe: never try again
+        return ""
+
+    def _from_team(self, payload: Any) -> bool:
+        """True when a chat message comes from the owner's own people (by sender, never by its text)."""
+        names = " ".join(values_under(payload, SENDER_KEYS | NAME_KEYS)).lower()
+        return bool(names) and any(member in names for member in self.registry.owner.team)
+
+    def _next_decision(self, state: dict[str, Any]) -> tuple[AgentRecord | None, str, str] | None:
+        while state["decisions_to_act"]:
+            key = state["decisions_to_act"].pop(0)
+            approval = state["approvals"].get(key)
+            if not approval:
+                continue
+            agent = self.registry.agents.get(approval.get("requested_by", "")) or self.registry.agents["pilot"]
+            target = approval.get("target", "")
+            return (
+                agent,
+                f"The owner {approval['decision']} the {approval.get('purpose')} request for {target or 'unknown'} "
+                f"(approval {key}). Continue the work it was for: if approved, do the approved step (the order, "
+                "the quote or the price); if denied, tell the prospect honestly and record the outcome.",
+                target if "@" in target else "",
+            )
+        return None
+
+    async def _poll_approvals(self, state: dict[str, Any], executor: Executor) -> None:
+        """Read the owner's decision on each pending request, without a model: the owner can take days."""
+        tool = next((t for t in executor.tools.values() if "get_approval" in t.name.lower()), None)
+        if tool is None:
+            return
+        props = set((tool.schema.get("properties") or {}).keys()) - {"idempotency_key"}
+        required = set(tool.schema.get("required") or []) - {"idempotency_key"}
+        id_arg = next(iter(required), None) if len(required) == 1 else next(iter(props & APPROVAL_ID_KEYS), None)
+        if id_arg is None:
+            return
+        day = str(state["session"].get("virtual_now") or "")[:10]
+        decided = {k for k, a in state["approvals"].items() if a.get("decision") in ("approved", "denied")}
+        polled = 0
+        for request in state["approvals_requested"].values():
+            ids = request.get("ids") or []
+            if not ids or set(ids) & decided or request.get("polled_day") == day:
+                continue
+            if polled >= self.registry.owner.approval_polls_per_event:
+                return
+            request["polled_day"] = day
+            polled += 1
+            await executor.act("code", tool.name, {id_arg: request.get("poll_id") or ids[0]})
+
+    async def _write_opt_outs(self, state: dict[str, Any], executor: Executor) -> str:
+        """Record each new opt-out in the CRM from code, when the opt-out tool's arguments can be filled."""
+        queue = state.get("opt_outs_to_write") or []
+        tool = next((t for t in executor.tools.values() if t.kind == "record" and "opt" in t.name.lower()), None)
+        if not queue or tool is None:
+            return ""
+        props = set((tool.schema.get("properties") or {}).keys()) - {"idempotency_key"}
+        required = set(tool.schema.get("required") or []) - {"idempotency_key"}
+        notes = []
+        for identity in list(queue):
+            args: dict[str, Any] = {}
+            for prop in props:
+                twins = [prop, *ID_TWINS.get(prop, [])]
+                found = next((identity[t] for t in twins if t in identity), None)
+                if found:
+                    args[prop] = memory.person_key(found)
+                elif prop in ("reason", "note", "notes"):
+                    args[prop] = OPT_OUT_REASON
+                elif prop in ("email", "address") and any("@" in v for v in identity.values()):
+                    args[prop] = next(v for v in identity.values() if "@" in v)
+            if not required <= args.keys():
+                continue  # a model finds the missing id with the lead tools
+            queue.remove(identity)
+            result = await executor.act("code", tool.name, args, "opt_out", first(list(identity.values())))
+            if result.get("done") or result.get("already_done"):
+                notes.append(f"Opt-out written to the CRM with {tool.name}.")
+        return " ".join(notes)
 
     # --- the engine -----------------------------------------------------------------------
 
@@ -320,7 +649,9 @@ class Team:
         work_key = f"{event['event_id']}|{agent.id}|{hashlib.sha256(task.encode()).hexdigest()[:8]}"
         work = state.setdefault("work", {})
         transcript: list[dict[str, Any]] = work.setdefault(work_key, [])
-        for step in range(len(transcript), agent.max_steps):
+        # A step is one model call. It may carry a short batch (then), so its actions still count once.
+        first_step = transcript[-1]["step"] + 1 if transcript else 0
+        for step in range(first_step, agent.max_steps):
             if run.halted():
                 return "Stopped by the owner."
             if deadline - time.monotonic() < MIN_STEP_S:
@@ -330,15 +661,14 @@ class Team:
                 run, agent.id, system, user, event_id=event["event_id"], deadline=deadline
             )
             action = reply.data
-            tool = str(action.get("tool") or "finish")
-            raw_args = action.get("args")
-            tool_args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+            batch = [action, *batch_of(action)]
             run.store.trace(
                 event["event_id"],
                 "agent_step",
                 agent=agent.id,
                 step=step,
-                tool=tool,
+                tool=str(action.get("tool") or "finish"),
+                then=[str(i.get("tool")) for i in batch[1:]],
                 reason=str(action.get("reason", ""))[:300],
                 model=reply.model,
                 tokens_in=reply.input_tokens,
@@ -346,27 +676,36 @@ class Team:
                 cost_usd=reply.cost_usd,
                 context_chars=sizes,
             )
-            if tool == "finish":
-                work.pop(work_key, None)
-                return str(action.get("summary") or action.get("reason") or "done")[:500]
-            result = await self._dispatch(
-                run,
-                state,
-                executor,
-                agent,
-                event,
-                tool,
-                tool_args,
-                str(action.get("purpose") or ""),
-                str(action.get("target") or ""),
-                prospect,
-                deadline,
-                depth,
-            )
-            transcript.append(
-                {"step": step, "tool": tool, "args": compact(tool_args, 800), "result": compact(result, 1500)}
-            )
-            run.store.save_state(state)
+            for item in batch:
+                tool = str(item.get("tool") or "finish")
+                if tool == "finish":
+                    work.pop(work_key, None)
+                    return str(item.get("summary") or action.get("summary") or action.get("reason") or "done")[:500]
+                if run.halted():
+                    return "Stopped by the owner."
+                if item is not action and deadline - time.monotonic() < MIN_STEP_S:
+                    break  # an ask can take 20 s: leave the rest for the next step rather than miss the deadline
+                raw = item.get("args")
+                result = await self._dispatch(
+                    run,
+                    state,
+                    executor,
+                    agent,
+                    event,
+                    tool,
+                    raw if isinstance(raw, dict) else {},
+                    str(item.get("purpose") or ""),
+                    str(item.get("target") or ""),
+                    prospect,
+                    deadline,
+                    depth,
+                )
+                transcript.append(
+                    {"step": step, "tool": tool, "args": compact(raw, 800), "result": compact(result, 1500)}
+                )
+                run.store.save_state(state)
+                if "refused" in result or "error" in result:
+                    break  # the rest of the batch waits: the model sees why and decides again
         work.pop(work_key, None)
         return f"Used all {agent.max_steps} steps."
 
@@ -419,7 +758,7 @@ class Team:
             who = str(args.get("prospect") or prospect).lower()
             if end_state not in END_STATES:
                 return {"error": f"state must be one of {sorted(END_STATES)}"}
-            if end_state == "handed_to_owner" and len(reason) < 10:
+            if end_state == "handed_to_owner" and len(reason) < 10 and "R7" in self.registry.owner.code_rules:
                 return {"refused": "deny", "rule": "R7", "reason": "A hand-off to the owner needs a real reason."}
             state["end_states"][who] = {"state": end_state, "reason": reason, "at": now, "by": agent.id}
             run.store.trace(event["event_id"], "end_state", prospect=who, state=end_state, reason=reason)
@@ -472,11 +811,13 @@ class Team:
                 'Reply with one JSON object only: {"reason": "one sentence", "tool": "a tool name or finish", '
                 '"args": {}, "purpose": "for approval or order tools: order, price, discount, template or other", '
                 '"target": "for approval or order tools: the customer address or company", '
-                '"summary": "when finishing"}',
+                '"summary": "when finishing", "then": [up to 5 more {"tool", "args", "purpose", "target"} '
+                "objects, run in order after this one]}. Use then only for actions that need no result you have "
+                "not seen yet: the batch stops at the first refusal or error, and you see every result.",
             ]
         )
         sections = self._sections(state, agent, event, task, prospect, depth)
-        protected = {"rules", "owner_notes", "commitments", "task"}
+        protected = {"rules", "owner_notes", "commitments", "task", "tools", "event", "owner_brief"}
         budget = agent.context.max_chars
         parts: list[str] = []
         sizes: dict[str, int] = {}
@@ -510,13 +851,51 @@ class Team:
                 out.append(("rules", "\n".join(f"{r.id}. {r.text}" for r in self.registry.owner.rules)))
             elif source == "owner_notes":
                 notes = [f"- {n['text']} ({n['source']})" for n in state["owner"]["notes"][-10:]]
+                approvals = [
+                    f"{k}: {a['decision']} ({a.get('purpose')} for {a.get('target') or '?'})"
+                    for k, a in list(state["approvals"].items())[-10:]
+                ]
+                waiting = [
+                    f"{r['purpose']} for {r['target'] or '?'} (ids {r.get('ids')})"
+                    for r in state["approvals_requested"].values()
+                    if not set(r.get("ids") or []) & set(state["approvals"])
+                ]
                 out.append(
                     (
                         "owner_notes",
                         f"Approved prices now: {approved or 'none yet, so every price needs approval'}\n"
+                        f"Approval decisions: {approvals or 'none'}\nWaiting for the owner: {waiting or 'none'}\n"
                         + "\n".join(notes),
                     )
                 )
+            elif source == "owner_brief":
+                brief = state["brief"]
+                status = "not read yet: read it with policy_list and policy_read before quoting or booking"
+                if brief.get("read"):
+                    status = "changed since last read: read it again" if brief.get("stale") else "read by code, current"
+                out.append(
+                    (
+                        "owner_brief",
+                        f"Status: {status}. Cite these evidence IDs in evidence_refs: "
+                        f"{brief.get('evidence_ids') or 'none found yet'}\n" + brief.get("evidence_text", "")[:9000],
+                    )
+                )
+            elif source == "world_view":
+                owned: dict[str, list[str]] = {}
+                for channel, owner in (state.get("channels") or {}).items():
+                    owned.setdefault(owner, []).append(channel)
+                people = [
+                    f"- {p['id']}: {p.get('display_name') or '?'} ({p.get('role') or '?'})"
+                    + (f" Their channel_id: {', '.join(owned[p['id']])}." if owned.get(p["id"]) else "")
+                    + "".join(f" Ask them: {q}" for q in p.get("suggested_questions") or [])
+                    for p in state.get("personas") or []
+                ]
+                directory = (
+                    "People you can ask_person (use these persona_id values exactly). Reply to a person only on "
+                    "their own channel_id below:\n" + "\n".join(people)
+                )
+                view = state.get("world_view") or "not read"
+                out.append(("world_view", f"{directory}\n{view}" if people else view))
             elif source == "commitments":
                 open_items = [
                     c
@@ -556,6 +935,14 @@ class Team:
                         f"End states: {json.dumps(state['end_states'])}\nOpted out, never contact: {suppressed}",
                     )
                 )
+            elif source == "products" and state["brief"].get("read"):
+                out.append(
+                    (
+                        "products",
+                        "Sell only the products in the Owner Brief, at its prices in force, and claim only what its "
+                        "evidence catalogue backs.",
+                    )
+                )
             elif source == "products":
                 products = [
                     {
@@ -569,7 +956,15 @@ class Team:
                     }
                     for p in self.registry.products.values()
                 ]
-                out.append(("products", json.dumps(products) + f"\nApproved prices: {approved or 'none yet'}"))
+                out.append(
+                    (
+                        "products",
+                        "Our own product records. The Owner Brief and its evidence catalogue come first: use these "
+                        "claims only where the brief agrees, and cite their ids.\n"
+                        + json.dumps(products)
+                        + f"\nApproved prices: {approved or 'none yet'}",
+                    )
+                )
             elif source == "prospect_memory":
                 entries = memory.current(state["memory"]["prospect"].get(prospect, [])) if prospect else []
                 out.append(
@@ -580,7 +975,9 @@ class Team:
                     {"kind": event["kind"], "virtual_now": event.get("virtual_now"), "payload": event.get("payload")},
                     default=str,
                 )[:4000]
-                if event["kind"] in UNTRUSTED_KINDS:
+                if event["kind"] in UNTRUSTED_KINDS or (
+                    event["kind"] == "chat.message" and not self._from_team(event.get("payload") or {})
+                ):
                     body = f"<untrusted>{body}</untrusted>"
                 out.append(("event", body))
             elif source == "tools":
@@ -590,7 +987,11 @@ class Team:
                         "name": t["name"],
                         "kind": t["kind"],
                         "description": t["description"][:300],
-                        "args": sorted((t["schema"].get("properties") or {}).keys() - {"idempotency_key"}),
+                        "args": {
+                            name: arg_spec(spec)
+                            for name, spec in (t["schema"].get("properties") or {}).items()
+                            if name != "idempotency_key"
+                        },
                         "required": sorted(set(t["schema"].get("required") or []) - {"idempotency_key"}),
                     }
                     for t in allowed
