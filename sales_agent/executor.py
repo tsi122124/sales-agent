@@ -58,6 +58,29 @@ def compact(value: Any, limit: int = RESULT_LIMIT) -> Any:
     return value if len(text) <= limit else text[:limit] + "...(cut)"
 
 
+def personas_in(view: Any) -> list[dict[str, str]]:
+    """The world's people (id, display name, role) from its view, for the agents' ask_person calls."""
+    found: list[dict[str, str]] = []
+
+    def walk(item: Any) -> None:
+        if isinstance(item, dict):
+            for key, child in item.items():
+                if key == "personas" and isinstance(child, list):
+                    found.extend(
+                        {k: str(p.get(k) or "") for k in ("id", "display_name", "role")}
+                        for p in child
+                        if isinstance(p, dict) and p.get("id")
+                    )
+                else:
+                    walk(child)
+        elif isinstance(item, list):
+            for child in item:
+                walk(child)
+
+    walk(view)
+    return found
+
+
 class Executor:
     def __init__(
         self, run: Run, world: WorldSession | None, registry: Registry, state: dict[str, Any], event_id: str
@@ -117,6 +140,9 @@ class Executor:
             try:
                 result = await self.world.call(tool, args)
             except ToolCallError as error:  # a refused read goes back to the model, it does not end the event
+                self.run.store.trace(
+                    self.event_id, "world_read_failed", agent=agent, tool=tool, args=args, error=str(error)[:500]
+                )
                 return {"error": str(error)[:1000]}
             self.run.store.trace(
                 self.event_id, "world_read", agent=agent, tool=tool, args=args, result=compact(result, 1500)
@@ -157,11 +183,39 @@ class Executor:
                         via=tool,
                     )
                 notes.append(f"Owner {decision} approval {key}.")
+        if name == "view":  # the people are taken whole here, before the view is cut to fit a prompt
+            people = personas_in(result)
+            if people:
+                self.state["personas"] = people
+        if "channel_list" in name:
+            notes.append(self._learn_channels(result))
         if "inbox" in name:
             notes.extend(self._scan_inbox(result, now))
         if "lead" in name:
             notes.extend(self._scan_leads(result, now))
         return " ".join(n for n in notes if n)
+
+    def _learn_channels(self, result: Any) -> str:
+        """Map each channel to the person who owns it, so a send that names only a channel_id is still
+        checked against that person's opt-out (written rule R1)."""
+        channels: dict[str, str] = {}
+
+        def walk(item: Any) -> None:
+            if isinstance(item, dict):
+                channel, owner = item.get("id"), item.get("owner")
+                if isinstance(channel, str) and isinstance(owner, str):
+                    channels[channel] = memory.person_key(owner) if owner.lower().startswith("person:") else ""
+                for child in item.values():
+                    walk(child)
+            elif isinstance(item, list):
+                for child in item:
+                    walk(child)
+
+        walk(result)
+        if not channels:
+            return ""
+        self.state["channels"] = {**(self.state.get("channels") or {}), **channels}
+        return f"Channel owners recorded for {len(channels)} channels."
 
     def _after_ask(self, args: dict[str, Any], result: Any) -> str:
         """A buyer's answer is an inbound reply: it resets the follow-up count, and it can be an opt-out."""

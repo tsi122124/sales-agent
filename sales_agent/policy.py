@@ -51,6 +51,8 @@ SENDER_KEYS = {
     "person_id",
     "persona_id",
     "author",
+    "from_person",
+    "from_persona",
     "lead_id",
     "contact_id",
 }
@@ -69,6 +71,9 @@ DISCOUNT_ARG = re.compile(r"discount|percent_off|rebate|markdown")
 # A reply tool may name only the conversation, not the person. Threads seen on inbound mail and
 # on our own sends are mapped to their person, so the opt-out and follow-up rules still apply.
 THREAD_KEYS = {"thread_id", "conversation_id", "in_reply_to", "reply_to_id", "message_id"}
+# A channel send names only the channel. Code reads the channel list once, so each channel maps to the
+# person who owns it ("" for a broadcast channel such as a company page).
+CHANNEL_KEYS = {"channel_id"}
 TEXT_KEYS = {"body", "text", "message", "content", "subject", "html", "note", "summary", "question"}
 REASON_KEYS = {"reason", "why", "note", "summary", "message", "context", "details"}
 DISCOUNT = re.compile(
@@ -138,7 +143,7 @@ def threads_of(args: Any) -> list[str]:
 
 
 def message_recipients(args: dict[str, Any], state: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """(the people a message reaches, the thread ids in it that map to no known person)."""
+    """(the people a message reaches, the thread or channel ids in it that map to no known person)."""
     people = set(recipients_of(args))
     unknown = []
     for thread in threads_of(args):
@@ -147,6 +152,13 @@ def message_recipients(args: dict[str, Any], state: dict[str, Any]) -> tuple[lis
             people.add(owner)
         else:
             unknown.append(thread)
+    channels: dict[str, str] | None = state.get("channels")  # None: no channel list to check against
+    if channels is not None:
+        for channel in values_under(args, CHANNEL_KEYS):
+            if channel not in channels:
+                unknown.append(channel)
+            elif channels[channel]:
+                people.add(channels[channel])
     return sorted(people), unknown
 
 
@@ -201,6 +213,24 @@ def discovery_gate(state: dict[str, Any]) -> Decision | None:
         "Ask first: use ask_person with the buyer's colleagues (their needs, who decides, start date) and the "
         "owner's people (pilot capacity and start dates, discounts) before any quote, booking or order.",
     )
+
+
+def owner_check_gate(state: dict[str, Any], registry: Registry) -> Decision | None:
+    """R10: a pilot order commits a start date, and the Owner Brief says to check start dates with the
+    owner's people first. Required only when the world has such a person to ask."""
+    team = registry.owner.team
+    owners_people = [p["id"] for p in state.get("personas") or [] if is_team(p["id"], team)]
+    if not owners_people or any(is_team(person, team) for person in state.get("asked") or []):
+        return None
+    return Decision(
+        "deny",
+        "R10",
+        f"Check the start date with the owner's people before ordering: ask_person {owners_people[0]} first.",
+    )
+
+
+def is_team(person: str, team: list[str]) -> bool:
+    return any(member in person.lower() for member in team)
 
 
 def brief_gate(state: dict[str, Any]) -> Decision | None:
@@ -278,7 +308,11 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
     if kind == "quote":
         return _decide_quote(action, state, registry)
     if kind == "order":
-        gate = _on(brief_gate(state), registry) or _on(discovery_gate(state), registry)
+        gate = (
+            _on(brief_gate(state), registry)
+            or _on(discovery_gate(state), registry)
+            or _on(owner_check_gate(state, registry), registry)
+        )
         if gate:
             return gate
         if "R5" not in registry.owner.code_rules:
@@ -324,8 +358,8 @@ def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -
         return Decision(
             "deny",
             "R1",
-            f"Thread {unknown_threads[0]} maps to no known person, so the opt-out cannot be checked. "
-            "Name the recipient in the arguments.",
+            f"{unknown_threads[0]} maps to no known person or channel, so the opt-out cannot be checked. "
+            "Use a channel_id from world_channel_list, or name the recipient in the arguments.",
         )
     blocked = _on(blocked_people(recipients, state), registry)
     if blocked:
@@ -364,7 +398,7 @@ def _decide_ask(action: Action, state: dict[str, Any], registry: Registry) -> De
     blocked = _on(blocked_people(people, state), registry)
     if blocked:
         return blocked
-    if people and all(any(member in p for member in registry.owner.team) for p in people):
+    if people and all(is_team(p, registry.owner.team) for p in people):
         return Decision("allow", "-", "Question to the owner's team.", people)
     text = text_of(action.args)
     amounts = memory.money_amounts(text)

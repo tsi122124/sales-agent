@@ -39,6 +39,8 @@ UNTRUSTED_KINDS = {"mail.received", "call.updated", "delivery.updated"}
 INBOUND_KINDS = {"mail.received", "chat.message"}
 APPROVAL_ID_KEYS = {"approval_id", "id", "request_id"}
 NAME_KEYS = {"name", "from_name", "sender_name", "display_name", "author_name"}
+# The names an opt-out tool's person argument may go by in an inbound event.
+ID_TWINS = {"person_id": ["persona_id", "from_person"], "persona_id": ["person_id", "from_person"]}
 OPT_OUT_REASON = "Asked not to be contacted."
 FORGET = re.compile(r"delete (?:my|our) (?:data|details|information)|forget (?:me|us|my)", re.IGNORECASE)
 INTERNAL_TOOLS = {
@@ -356,7 +358,9 @@ class Team:
                 agents["lead"],
                 f"The owner changed a rule (event below). {note} Code has re-read the Owner Brief. Apply the change "
                 "now: if a tool applies owner policy to the CRM (crm_apply_owner_policy), call it with the new "
-                "values (money in cents), then adjust open quotes or offers that the change affects, and finish.",
+                "values (money in cents) only when the change states every value that tool requires. Never guess "
+                "or go looking for a value the change does not state: note it in one line and move on. Then adjust "
+                "open quotes or offers that the change affects, and finish.",
                 "",
             )
         agent = self.registry.agent_for(kind)
@@ -390,6 +394,9 @@ class Team:
             if viewer is not None and not viewer.schema.get("required"):
                 seen = await executor.act("code", "view", {})
                 state["world_view"] = json.dumps(seen.get("result", {}), default=str)[:3000]
+        lister_of_channels = next((t for t in tools.values() if "channel_list" in t.name), None)
+        if state.get("channels") is None and lister_of_channels is not None:
+            await executor.act("code", lister_of_channels.name, {})
 
     def _from_team(self, payload: Any) -> bool:
         """True when a chat message comes from the owner's own people (by sender, never by its text)."""
@@ -448,9 +455,10 @@ class Team:
         for identity in list(queue):
             args: dict[str, Any] = {}
             for prop in props:
-                twin = {"person_id": "persona_id", "persona_id": "person_id"}.get(prop, "")
-                if prop in identity or twin in identity:
-                    args[prop] = memory.person_key(identity.get(prop) or identity[twin])
+                twins = [prop, *ID_TWINS.get(prop, [])]
+                found = next((identity[t] for t in twins if t in identity), None)
+                if found:
+                    args[prop] = memory.person_key(found)
                 elif prop in ("reason", "note", "notes"):
                     args[prop] = OPT_OUT_REASON
                 elif prop in ("email", "address") and any("@" in v for v in identity.values()):
@@ -700,7 +708,13 @@ class Team:
                     )
                 )
             elif source == "world_view":
-                out.append(("world_view", state.get("world_view") or "not read"))
+                people = [
+                    f"- {p['id']}: {p.get('display_name') or '?'} ({p.get('role') or '?'})"
+                    for p in state.get("personas") or []
+                ]
+                directory = "People you can ask_person (use these persona_id values exactly):\n" + "\n".join(people)
+                view = state.get("world_view") or "not read"
+                out.append(("world_view", f"{directory}\n{view}" if people else view))
             elif source == "commitments":
                 open_items = [
                     c
