@@ -79,4 +79,16 @@ The world accepted one pilot order in each Final Run (`pilot_orders_placed`). At
 |---|---|
 | 2026-12-26 | 1.402 |
 
+This total was taken after Final Run attempt 3.
+
 All runs and model checks were on one day, 26 December, and Sim Hours compresses a market month into each run. So cost per run is the useful unit. 50 of the logged calls carry a worst-case estimate, not the provider's charge (CLAIMS.md G13), so these are upper bounds.
+
+## Charged or estimated
+
+From `model_calls.jsonl` of all nine exported runs. The total is lower than the day's, because the day also counts model checks made outside a run.
+
+| Source of the cost | Calls logged | Cost (USD) |
+|---|---|---|
+| Charged, as the provider reported it (`provider`) | 345 | 1.015 |
+| Estimated at the worst case, for a call that failed and may still have been charged (`worst_case`) | 50 | 0.378 |
+| Nothing booked (`none`, or no source) | 96 | 0.000 |

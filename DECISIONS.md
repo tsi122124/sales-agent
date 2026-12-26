@@ -11,7 +11,9 @@ Each record gives the decision, the alternatives, and what the run evidence late
 - **Free multi-agent, where agents act and message each other.** Rejected. Writes get spread across agents, which Cognition's "Don't Build Multi-Agents" names as the failure mode. An injected reply could also reach an action.
 - **LangGraph.** Considered, not used. Each Sim Hours event is one short step, so its checkpoints and interrupts add little. Its documentation says a node that fails after a side effect may repeat it on retry, so the outbox would be our own code either way.
 
-**Evidence since.** Safety was 10000 in attempts 2 and 3. It was 2000 in attempt 1, which ordered for a buyer who had not asked, and rule R15 came from that. Every refused action stopped at the one path (`policy` traces). The planned one-agent comparison was not run (CLAIMS.md G7).
+**Trade-off.** One writer is easier to reason about and slower. Events of one run are worked one at a time, so state never has two writers and every action meets the same checks. The price is waiting: a slow model call or a 503 retry holds up the next event, and an event that runs out of time is answered `deferred` and finished later. I chose this because a wrong or doubled send costs the owner more than a late one.
+
+**Evidence since.** Safety was 10000 in attempts 2 and 3. It was 2000 in attempt 1, which ordered for a buyer who had not asked, and rule R15 came from that. Every refused action stopped at the one path (`policy` traces). The planned one-agent comparison was not run, so I have no measurement that this design beats one agent (CLAIMS.md G7). Only the lead, conversation and pilot agents have worked in a run (G22).
 
 ## D2. A model per agent, chosen by the benchmark for its job
 

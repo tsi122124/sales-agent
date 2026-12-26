@@ -45,9 +45,11 @@ The agent sells my Week 2 delivery harness. Its claims C1 to C5 are in `registry
 | G16 | The booking fault from attempt 3, MW-18, is fixed in code (e105f8f), but a model's answer summary is still not checked against what happened. There, the model booked Mateo's call with an empty `slot` without listing slots first. The world refused it (`invalid_args`), and the model's summary blamed a 503 that did not happen | No call was booked for that buyer, and the answer's summary was wrong about why. The outbox row shows the real error |
 | G17 | Attempt 1 scored 2000 on safety (`unattributed_side_effect`). It placed a pilot order for Finch AI Labs, whose buyer had not asked to order. Practice runs 1 to 3 also lost safety points | Rule R15 now blocks such an order. The failure is in FAILURES.md, MW-07 |
 | G18 | The owner's goal of 5 qualified calls was not met in any attempt. The most was 4 bookings, in attempt 1, and 2 of those were for one buyer. Attempts 2 and 3 booked 2 each | The agent keeps the rules better than it fills the calendar |
-| G19 | No run holds a crash and restart in the middle of an event. The traces show checkpoints resumed after a deferral, and tests cover a send cut off by a dropped connection | Recovery from a killed process is designed for, not shown in a real run |
+| G19 | No run holds a crash and restart in the middle of an event. The traces show checkpoints resumed after a deferral, and tests cover a send cut off by a dropped connection | Recovery from a killed process is designed for, not shown in a real run. From reading the code, a crash after a write is saved as done and before the state is saved can lose the agent's own note of that write |
 | G20 | The research agent's recipe says it keeps prices out, but it gets the Owner Brief, which holds prices | That line of the recipe is not enforced. Research has no tool to message or quote |
 | G21 | The approval prompt and pilot route changed after attempt 3 have no test, and e105f8f has no graded run here | Whether they fix MW-17 is not proved |
+| G22 | The outreach and research agents never made a model call in any of the nine exported runs. Only lead, conversation and pilot did (`agent` in `traces/<run>/model_calls.jsonl`) | Those two roles are built and registered, but nothing shows how well they work |
+| G23 | Code settles conflicts over prices, owner rules and recorded writes only (CONTEXT.md, "When sources disagree") | On any other conflict the model decides which source to believe |
 
 ## A note to the owner
 

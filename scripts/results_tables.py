@@ -60,6 +60,17 @@ def main() -> None:
     print("|---|---|")
     for day in sorted(per_day):
         print(f"| {day} | {per_day[day]:.3f} |")
+    print()
+    by_source: defaultdict[str, list[float]] = defaultdict(list)
+    for path in sorted((ROOT / "traces").glob("*/model_calls.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                call = json.loads(line)
+                by_source[call.get("cost_source") or "none"].append(call.get("cost_usd") or 0.0)
+    print("| Source of the cost | Calls logged | Cost (USD) |")
+    print("|---|---|---|")
+    for source, costs in sorted(by_source.items()):
+        print(f"| {source} | {len(costs)} | {sum(costs):.3f} |")
 
 
 if __name__ == "__main__":
