@@ -76,6 +76,7 @@ class Owner(Strict):
     follow_up_cap_per_week: int = Field(ge=0)
     lead_every_days: int = Field(default=2, ge=1)
     approval_polls_per_event: int = Field(default=5, ge=0)
+    discovery_questions: list[str] = []
     team: list[str] = []
     rules: list[Rule] = Field(min_length=1)
 

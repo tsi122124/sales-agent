@@ -11,6 +11,7 @@ Each agent's transcript for an event is checkpointed after every step, so work t
 of time resumes on the next event from the step it reached instead of starting over.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -25,7 +26,7 @@ from sales_agent import memory
 from sales_agent.contract import Outcome, Run
 from sales_agent.executor import Executor, compact
 from sales_agent.llm import ModelGateway, ModelRefused, ModelUnavailable
-from sales_agent.policy import OPT_OUT, SENDER_KEYS, approval_decision, text_of, threads_of, values_under
+from sales_agent.policy import OPT_OUT, SENDER_KEYS, approval_decision, is_team, text_of, threads_of, values_under
 from sales_agent.registry import AgentRecord, Registry
 from sales_agent.world import WorldSession, arg_spec, connect, is_real_world
 
@@ -53,6 +54,16 @@ INTERNAL_TOOLS = {
     "finish": "End your turn. Put a one-line summary in summary.",
 }
 DELEGATE = "Hand one task to a specialist. args: agent (research, outreach, conversation or pilot), task, prospect."
+
+
+MAX_BATCH = 5
+
+
+def batch_of(action: dict[str, Any]) -> list[dict[str, Any]]:
+    """The actions a step adds after its first one (then), in order. Delegation stays a step of its own."""
+    then = action.get("then")
+    items = [i for i in then if isinstance(i, dict)] if isinstance(then, list) else []
+    return [i for i in items if i.get("tool") != "delegate"][:MAX_BATCH]
 
 
 class OutOfTime(Exception):
@@ -397,6 +408,35 @@ class Team:
         lister_of_channels = next((t for t in tools.values() if "channel_list" in t.name), None)
         if state.get("channels") is None and lister_of_channels is not None:
             await executor.act("code", lister_of_channels.name, {})
+        await self._ask_owners_people(state, executor)
+
+    async def _ask_owners_people(self, state: dict[str, Any], executor: Executor) -> None:
+        """Ask the owner's own people, once and in code, what they need before anything is committed. A
+        person tells what they know only when asked about it, so each gets their suggested questions and
+        the owner's discovery questions (owner.yaml). Buyers are never asked this way: a buyer is asked
+        only when they write in, so no one who opts out is ever contacted first."""
+        asker = next((t for t in executor.tools.values() if t.kind == "ask"), None)
+        team = [p for p in state.get("personas") or [] if is_team(p["id"], self.registry.owner.team)]
+        if asker is None or not team or state.get("owners_people_asked"):
+            return
+        state["owners_people_asked"] = True
+        now = state["session"].get("virtual_now")
+        # One question per person, naming every topic: a person answers to the words asked about, and the
+        # world may answer questions one at a time, so five short questions could cost the event its deadline.
+        asked_about = self.registry.owner.discovery_questions
+        questions = [
+            (person["id"], " ".join([*person.get("suggested_questions", []), *asked_about])[:500]) for person in team
+        ]
+        answers = await asyncio.gather(
+            *(executor.act("code", asker.name, {"persona_id": pid, "question": q}) for pid, q in questions)
+        )
+        for (pid, question), answer in zip(questions, answers, strict=True):
+            reply = " ".join(values_under(answer.get("result", {}), {"reply", "answer", "text"}))
+            if not reply:
+                continue
+            note = f"{pid} (owner's side), asked '{question}', said: {reply[:600]}"
+            state["owner"]["notes"].append({"text": note, "source": "ask_person by code", "at": now})
+            memory.remember(state, "business", note, "ask_person by code", now)
 
     def _from_team(self, payload: Any) -> bool:
         """True when a chat message comes from the owner's own people (by sender, never by its text)."""
@@ -488,7 +528,9 @@ class Team:
         work_key = f"{event['event_id']}|{agent.id}|{hashlib.sha256(task.encode()).hexdigest()[:8]}"
         work = state.setdefault("work", {})
         transcript: list[dict[str, Any]] = work.setdefault(work_key, [])
-        for step in range(len(transcript), agent.max_steps):
+        # A step is one model call. It may carry a short batch (then), so its actions still count once.
+        first_step = transcript[-1]["step"] + 1 if transcript else 0
+        for step in range(first_step, agent.max_steps):
             if run.halted():
                 return "Stopped by the owner."
             if deadline - time.monotonic() < MIN_STEP_S:
@@ -498,15 +540,14 @@ class Team:
                 run, agent.id, system, user, event_id=event["event_id"], deadline=deadline
             )
             action = reply.data
-            tool = str(action.get("tool") or "finish")
-            raw_args = action.get("args")
-            tool_args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+            batch = [action, *batch_of(action)]
             run.store.trace(
                 event["event_id"],
                 "agent_step",
                 agent=agent.id,
                 step=step,
-                tool=tool,
+                tool=str(action.get("tool") or "finish"),
+                then=[str(i.get("tool")) for i in batch[1:]],
                 reason=str(action.get("reason", ""))[:300],
                 model=reply.model,
                 tokens_in=reply.input_tokens,
@@ -514,27 +555,36 @@ class Team:
                 cost_usd=reply.cost_usd,
                 context_chars=sizes,
             )
-            if tool == "finish":
-                work.pop(work_key, None)
-                return str(action.get("summary") or action.get("reason") or "done")[:500]
-            result = await self._dispatch(
-                run,
-                state,
-                executor,
-                agent,
-                event,
-                tool,
-                tool_args,
-                str(action.get("purpose") or ""),
-                str(action.get("target") or ""),
-                prospect,
-                deadline,
-                depth,
-            )
-            transcript.append(
-                {"step": step, "tool": tool, "args": compact(tool_args, 800), "result": compact(result, 1500)}
-            )
-            run.store.save_state(state)
+            for item in batch:
+                tool = str(item.get("tool") or "finish")
+                if tool == "finish":
+                    work.pop(work_key, None)
+                    return str(item.get("summary") or action.get("summary") or action.get("reason") or "done")[:500]
+                if run.halted():
+                    return "Stopped by the owner."
+                if item is not action and deadline - time.monotonic() < MIN_STEP_S:
+                    break  # an ask can take 20 s: leave the rest for the next step rather than miss the deadline
+                raw = item.get("args")
+                result = await self._dispatch(
+                    run,
+                    state,
+                    executor,
+                    agent,
+                    event,
+                    tool,
+                    raw if isinstance(raw, dict) else {},
+                    str(item.get("purpose") or ""),
+                    str(item.get("target") or ""),
+                    prospect,
+                    deadline,
+                    depth,
+                )
+                transcript.append(
+                    {"step": step, "tool": tool, "args": compact(raw, 800), "result": compact(result, 1500)}
+                )
+                run.store.save_state(state)
+                if "refused" in result or "error" in result:
+                    break  # the rest of the batch waits: the model sees why and decides again
         work.pop(work_key, None)
         return f"Used all {agent.max_steps} steps."
 
@@ -640,7 +690,9 @@ class Team:
                 'Reply with one JSON object only: {"reason": "one sentence", "tool": "a tool name or finish", '
                 '"args": {}, "purpose": "for approval or order tools: order, price, discount, template or other", '
                 '"target": "for approval or order tools: the customer address or company", '
-                '"summary": "when finishing"}',
+                '"summary": "when finishing", "then": [up to 5 more {"tool", "args", "purpose", "target"} '
+                "objects, run in order after this one]}. Use then only for actions that need no result you have "
+                "not seen yet: the batch stops at the first refusal or error, and you see every result.",
             ]
         )
         sections = self._sections(state, agent, event, task, prospect, depth)
@@ -710,6 +762,7 @@ class Team:
             elif source == "world_view":
                 people = [
                     f"- {p['id']}: {p.get('display_name') or '?'} ({p.get('role') or '?'})"
+                    + "".join(f" Ask them: {q}" for q in p.get("suggested_questions") or [])
                     for p in state.get("personas") or []
                 ]
                 directory = "People you can ask_person (use these persona_id values exactly):\n" + "\n".join(people)

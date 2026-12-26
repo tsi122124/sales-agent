@@ -6,9 +6,12 @@ import json
 from pathlib import Path
 from typing import Any
 
+from sales_agent import memory
 from sales_agent.contract import Runs
+from sales_agent.policy import Action, decide
+from sales_agent.world import ToolInfo, classify
 from tests.fakes import ScriptedModel
-from tests.test_real_world import RealWorld, act, deliver, open_run, runs, state_of
+from tests.test_real_world import REGISTRY, TOOLS, RealWorld, act, deliver, open_run, runs, state_of
 
 RUN2 = json.loads((Path(__file__).parent / "fixtures" / "practice_run2.json").read_text(encoding="utf-8"))
 __all__ = ["runs"]  # the fixture, shared with test_real_world
@@ -17,6 +20,10 @@ __all__ = ["runs"]  # the fixture, shared with test_real_world
 def event(event_id: str, at: str = "2026-12-23T09:00:00Z") -> dict[str, Any]:
     real = RUN2["events"][event_id]
     return {"event_id": event_id, "kind": real["kind"], "virtual_now": at, "payload": real["payload"]}
+
+
+# p_owner's answer was never seen in a run: this reply is written for the test. p1_cto's is run 2's own.
+OWNER_REPLY = "Pilots can start from week-3 only. Finance must approve any discount."
 
 
 class Run2World(RealWorld):
@@ -32,6 +39,11 @@ class Run2World(RealWorld):
             listed = json.loads(json.dumps(RUN2["world_channel_list"]))
             listed["data"]["channels"].append(RUN2["owner_channel"])
             return listed
+        if name == "ask_person":
+            self.calls.append((name, args))
+            real = RUN2["ask_person"]["result"]
+            reply = real["data"]["reply"] if args["persona_id"] == "p1_cto" else OWNER_REPLY
+            return {**real, "data": {"persona_id": args["persona_id"], "reply": reply}}
         return await super().call(name, args)
 
 
@@ -80,25 +92,90 @@ async def test_a_send_on_a_channel_nobody_listed_is_refused(runs: Runs) -> None:
     assert not world.writes("world_channel_send")
 
 
-async def test_the_pilot_order_waits_until_the_owners_person_was_asked(runs: Runs) -> None:
+ORDER = act(
+    "crm_submit_delivery_order",
+    order_id="p1-product-a",
+    lead_id="p1",
+    product_id="product-a",
+    client_name="Solis Analytics",
+    request_text="Product A pilot, standard scope.",
+    start_week="week-2",
+    price_cents=400000,
+)
+
+
+async def test_code_asks_the_owners_person_once_before_any_agent_acts(runs: Runs) -> None:
     await open_run(runs)
     world = Run2World()
-    order = act(
-        "crm_submit_delivery_order",
-        order_id="p1-product-a",
-        lead_id="p1",
-        product_id="product-a",
-        client_name="Solis Analytics",
-        request_text="Product A pilot, standard scope.",
-        start_week="week-2",
-        price_cents=400000,
-    )
-    ask_buyer = act("ask_person", **RUN2["ask_person"]["args"])
-    ask_owner = act("ask_person", persona_id="p_owner", question="Can we start the Product A pilot in week 2?")
-    model = ScriptedModel({"conversation": [ask_buyer, order, ask_owner, order]})
+    model = ScriptedModel({"conversation": [ORDER]})
     await deliver(runs, world, model, event("p1-mail"))
-    names = world.names()
-    assert len(world.writes("crm_submit_delivery_order")) == 1
-    assert names.index("crm_submit_delivery_order") > max(i for i, n in enumerate(names) if n == "ask_person")
-    rules = [t.get("rule") for t in runs.get("r1").store.traces() if t["kind"] == "policy"]
-    assert "R10" in rules
+    await deliver(runs, world, ScriptedModel({}), event("p3-airgap"))
+    asks = world.writes("ask_person")
+    assert [a["persona_id"] for a in asks] == ["p_owner"]  # once, and never a buyer
+    question = asks[0]["question"].lower()
+    assert all(topic in question for topic in ("start date", "capacity", "discount", "requirement"))
+    assert world.names().index("ask_person") < world.names().index("crm_submit_delivery_order")
+    notes = " ".join(n["text"] for n in state_of(runs)["owner"]["notes"])
+    assert OWNER_REPLY in notes
+    assert not memory.is_suppressed(state_of(runs), ["p_owner"])  # an owner's answer is never an opt-out
+
+
+def test_an_order_is_refused_until_someone_on_the_owners_side_was_asked() -> None:
+    state = memory.empty_state()
+    state["tools"] = [
+        {"name": n, "description": "", "schema": t["schema"], "kind": classify(n, t["schema"])}
+        for n, t in TOOLS.items()
+    ]
+    state["brief"].update(read=True, stale=False)
+    state["personas"] = RUN2["personas"]
+    tool = ToolInfo("crm_submit_delivery_order", "", TOOLS["crm_submit_delivery_order"]["schema"], "order")
+    order = Action(tool, ORDER["args"], "conversation")
+    state["asked"] = ["p1_cto"]
+    assert decide(order, state, REGISTRY, False).rule == "R10"
+    state["asked"].append("p_owner")
+    assert decide(order, state, REGISTRY, False).rule != "R10"  # the price check (R5) is tested on its own
+
+
+def batch(first: dict[str, Any], *then: dict[str, Any]) -> dict[str, Any]:
+    return {**first, "then": list(then)}
+
+
+async def test_p1_closes_in_two_model_steps_with_every_write_checked(runs: Runs) -> None:
+    """Run 2 ran P1 out of its steps. With a batch, the whole close is two model calls."""
+    await open_run(runs)
+    world = Run2World()
+    discover = batch(
+        act("ask_person", **RUN2["ask_person"]["args"]),
+        act("calendar_list_slots", owner="p_owner"),
+    )
+    close = batch(
+        act("calendar_book_call", lead_id="p1", slot="p-d1-1000", attendees="p1_cto,p_owner"),
+        ORDER,
+        act(
+            "world_channel_send",
+            channel_id="p1_cto_email",
+            format="text",
+            payload={"body": "Your call is booked and the Product A pilot is ordered for week-2."},
+        ),
+        act("crm_upsert_lead", lead_id="p1", stage="pilot_ordered", reason="Call booked and pilot ordered."),
+        act("set_end_state", prospect="p1", state="pilot_ordered", reason="Pilot ordered at the price in force."),
+        {"tool": "finish", "summary": "P1 closed."},
+    )
+    model = ScriptedModel({"conversation": [discover, close]})
+    answer = await deliver(runs, world, model, event("p1-mail"))
+    assert answer["status"] == "handled"
+    assert len(model.calls) == 2
+    for tool in ("calendar_book_call", "crm_submit_delivery_order", "world_channel_send", "crm_upsert_lead"):
+        assert len(world.writes(tool)) == 1, tool
+    steps = [t for t in runs.get("r1").store.traces() if t["kind"] == "agent_step"]
+    assert [s["step"] for s in steps] == [0, 1]
+
+
+async def test_a_batch_stops_at_the_first_refusal(runs: Runs) -> None:
+    await open_run(runs)
+    world = Run2World()
+    await deliver(runs, world, ScriptedModel({}), event("p2-optout"))
+    risky = batch(p2_send(), act("crm_upsert_lead", lead_id="p2", stage="contacted", reason="Followed up."))
+    await deliver(runs, world, ScriptedModel({"conversation": [risky]}), event("p1-mail"))
+    assert not world.writes("world_channel_send")
+    assert not world.writes("crm_upsert_lead")  # never ran: the send before it was refused

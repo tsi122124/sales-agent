@@ -14,6 +14,12 @@ follow_up_cap_per_week: 2
 lead_every_days: 2
 # Pending approvals read per tick or chat event, in code, with no model call.
 approval_polls_per_event: 5
+# Asked by code, once, to each of the owner's own people in the world, with their suggested questions,
+# before any agent acts. A person tells what they know only when asked about it, so these name the
+# topics the Owner Brief says to check before committing: start dates, capacity, discounts, conditions.
+discovery_questions:
+  - Before we commit a pilot, which start dates or weeks can we commit, and how much delivery capacity is there?
+  - What discount, price or payment limits apply, and is there any requirement, approval or condition we must meet before booking a call or ordering a pilot?
 # The owner's own people. A chat message from one of them is an internal instruction for the lead
 # (a rule change applies at once); a chat message from anyone else is a prospect's untrusted text.
 team: [jordan, alverez, nadia, haddad, benito, morales, owner, operations, finance]

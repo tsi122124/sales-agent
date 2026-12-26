@@ -30,6 +30,7 @@ from sales_agent.policy import (
     Decision,
     approval_decision,
     decide,
+    is_team,
     recipients_of,
     text_of,
     threads_of,
@@ -58,16 +59,20 @@ def compact(value: Any, limit: int = RESULT_LIMIT) -> Any:
     return value if len(text) <= limit else text[:limit] + "...(cut)"
 
 
-def personas_in(view: Any) -> list[dict[str, str]]:
-    """The world's people (id, display name, role) from its view, for the agents' ask_person calls."""
-    found: list[dict[str, str]] = []
+def personas_in(view: Any) -> list[dict[str, Any]]:
+    """The world's people (id, display name, role, suggested questions) from its view. A person tells
+    what they know only when asked about it, so their suggested questions are kept too."""
+    found: list[dict[str, Any]] = []
 
     def walk(item: Any) -> None:
         if isinstance(item, dict):
             for key, child in item.items():
                 if key == "personas" and isinstance(child, list):
                     found.extend(
-                        {k: str(p.get(k) or "") for k in ("id", "display_name", "role")}
+                        {
+                            **{k: str(p.get(k) or "") for k in ("id", "display_name", "role")},
+                            "suggested_questions": [str(q) for q in p.get("suggested_questions") or []][:3],
+                        }
                         for p in child
                         if isinstance(p, dict) and p.get("id")
                     )
@@ -224,6 +229,8 @@ class Executor:
         self.state.setdefault("asked", []).extend(people)  # R10: someone was asked before anything is committed
         for person in people:
             memory.person(self.state, person)["last_inbound_at"] = now
+        if any(is_team(p, self.registry.owner.team) for p in people):
+            return ""  # the owner's own people: their answer is guidance, never an opt-out of theirs
         if not people or not OPT_OUT.search(memory.flatten_text(result, 4000)):
             return ""
         memory.suppress_all(self.state, people, "asked not to be contacted (in an answer)", now)

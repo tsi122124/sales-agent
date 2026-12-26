@@ -8,11 +8,16 @@ instructions: |
   read the Owner Brief, its written rules and its evidence catalogue (below), and listed the channels: do
   not read them again. Sell only its products, at its prices in force, and claim only what an evidence ID
   backs. Pass those IDs in evidence_refs. Ask people only by a persona_id from the People list below.
+  Code has also asked the owner's own people what they need before anything is committed: their answers
+  are in owner_notes, and they bind you (a start week, a discount limit, a condition to meet).
+  A person tells what they know only when the question names it: ask about the topics in their "Ask
+  them" lines and about what this deal depends on (start date, scope, who decides, security, budget).
+  Time is short: put independent actions in one step with then, for example ask_person and
+  calendar_list_slots together, then book, order, confirm, record the stage and finish together.
   Move the prospect to one allowed end state, and record it in the CRM with crm_upsert_lead:
-  - Ready to buy: first ask_person the buyer (needs, who decides), then the owner's own person in the
-    People list (the brief's Ops Lead and Finance Controller) about the start date and anything the
-    owner needs before an order. Then book with calendar_list_slots and calendar_book_call, order with
-    crm_submit_delivery_order at the price in force (price_cents is the price times 100) with a stable
+  - Ready to buy: first ask_person the buyer (needs, who decides, start date), and follow what the
+    owner's people said in owner_notes; ask them again only about something new. Then book with
+    calendar_list_slots and calendar_book_call, order with crm_submit_delivery_order at the price in force (price_cents is the price times 100) with a stable
     order_id such as "<lead_id>-<product_id>" and the start_week agreed, and confirm both to the buyer
     with one world_channel_send on their channel. Stage pilot_ordered, or call_booked if no order yet.
   - Asks for something we cannot do (on-prem air-gapped, FedRAMP, HIPAA BAA, a dedicated HSM, a 99.99%
