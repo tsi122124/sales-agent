@@ -39,8 +39,6 @@ UNTRUSTED_KINDS = {"mail.received", "call.updated", "delivery.updated"}
 INBOUND_KINDS = {"mail.received", "chat.message"}
 APPROVAL_ID_KEYS = {"approval_id", "id", "request_id"}
 NAME_KEYS = {"name", "from_name", "sender_name", "display_name", "author_name"}
-LEAD_EVERY_DAYS = 2  # the lead plans every 2nd simulated day: 28 days of Terra every day would not fit the run cap
-POLLS_PER_EVENT = 5
 OPT_OUT_REASON = "Asked not to be contacted."
 FORGET = re.compile(r"delete (?:my|our) (?:data|details|information)|forget (?:me|us|my)", re.IGNORECASE)
 INTERNAL_TOOLS = {
@@ -313,10 +311,11 @@ class Team:
             decided = self._next_decision(state)
             if decided:
                 return decided
-            # The lead plans every LEAD_EVERY_DAYS simulated days, or resumes this tick's saved work.
+            # The lead plans every lead_every_days simulated days (owner.yaml), or resumes this tick's saved work.
             now = memory.parse_time(state["session"].get("virtual_now"))
             last = memory.parse_time(state.get("lead_last_at"))
-            due = last is None or now is None or (now.date() - last.date()).days >= LEAD_EVERY_DAYS
+            every = self.registry.owner.lead_every_days
+            due = last is None or now is None or (now.date() - last.date()).days >= every
             if not due and not resuming:
                 return None, "", ""
             if due:
@@ -431,7 +430,7 @@ class Team:
             ids = request.get("ids") or []
             if not ids or set(ids) & decided or request.get("polled_day") == day:
                 continue
-            if polled >= POLLS_PER_EVENT:
+            if polled >= self.registry.owner.approval_polls_per_event:
                 return
             request["polled_day"] = day
             polled += 1
@@ -580,7 +579,7 @@ class Team:
             who = str(args.get("prospect") or prospect).lower()
             if end_state not in END_STATES:
                 return {"error": f"state must be one of {sorted(END_STATES)}"}
-            if end_state == "handed_to_owner" and len(reason) < 10:
+            if end_state == "handed_to_owner" and len(reason) < 10 and "R7" in self.registry.owner.code_rules:
                 return {"refused": "deny", "rule": "R7", "reason": "A hand-off to the owner needs a real reason."}
             state["end_states"][who] = {"state": end_state, "reason": reason, "at": now, "by": agent.id}
             run.store.trace(event["event_id"], "end_state", prospect=who, state=end_state, reason=reason)

@@ -257,8 +257,16 @@ def approved_for(state: dict[str, Any], purpose: str, target: str) -> list[dict[
     return granted
 
 
+def _on(decision: Decision | None, registry: Registry) -> Decision | None:
+    """A refusal stands only if its rule is switched on in owner.yaml (enforced_by: code)."""
+    return decision if decision is not None and decision.rule in registry.owner.code_rules else None
+
+
 def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bool) -> Decision:
-    if halted:
+    """Every check below runs only when owner.yaml lists its rule as enforced_by: code, so the owner's
+    settings, not this file, say which rules hold. The contract's stop is separate: the executor
+    refuses every write after a stop whatever R11 says, because the contract requires it."""
+    if halted and "R11" in registry.owner.code_rules:
         return Decision("deny", "R11", "The owner stopped the agent. No writes after a stop.")
     kind = action.tool.kind
     if kind == "internal":
@@ -270,9 +278,11 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
     if kind == "quote":
         return _decide_quote(action, state, registry)
     if kind == "order":
-        gate = brief_gate(state) or discovery_gate(state)
+        gate = _on(brief_gate(state), registry) or _on(discovery_gate(state), registry)
         if gate:
             return gate
+        if "R5" not in registry.owner.code_rules:
+            return Decision("notify", "-", "Order, reported to the owner.")
         target = action.target or json.dumps(action.args, sort_keys=True)
         product = _product_of(action.args)
         prices = memory.price_values({k: v for k, v in action.args.items() if PRICE_KEY_ARG.search(k)})
@@ -289,18 +299,20 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
             "owner's approval for this customer: request it, purpose order, target the customer.",
         )
     if (
-        kind != "approval"
+        "R7" in registry.owner.code_rules
+        and kind != "approval"
         and HANDOFF.search(action.tool.name.lower())
         and not any(len(v) >= 10 for v in values_under(action.args, REASON_KEYS))
     ):
         return Decision("deny", "R7", "A hand-off to the owner must carry a reason of at least a few words.")
     if kind == "calendar":
-        blocked = blocked_people(recipients_of(action.args), state)
-        if blocked:
-            return blocked
-        gate = brief_gate(state) or discovery_gate(state)
-        if gate:
-            return gate
+        refused = (
+            _on(blocked_people(recipients_of(action.args), state), registry)
+            or _on(brief_gate(state), registry)
+            or _on(discovery_gate(state), registry)
+        )
+        if refused:
+            return refused
         return Decision("notify", "-", "Calendar change, reported to the owner.")
     return Decision("allow", "-", f"{kind} write within policy.")
 
@@ -308,20 +320,20 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
 def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -> Decision:
     recipients, unknown_threads = message_recipients(action.args, state)
     now = state["session"].get("virtual_now")
-    if not recipients and unknown_threads:
+    if not recipients and unknown_threads and "R1" in registry.owner.code_rules:
         return Decision(
             "deny",
             "R1",
             f"Thread {unknown_threads[0]} maps to no known person, so the opt-out cannot be checked. "
             "Name the recipient in the arguments.",
         )
-    blocked = blocked_people(recipients, state)
+    blocked = _on(blocked_people(recipients, state), registry)
     if blocked:
         return blocked
 
     cap = registry.owner.follow_up_cap_per_week
     capped = [r for r in recipients if memory.follow_ups_this_week(state, r, now) >= cap]
-    if capped:
+    if capped and "R2" in registry.owner.code_rules:
         return Decision(
             "deny",
             "R2",
@@ -331,14 +343,12 @@ def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -
 
     text = text_of(action.args)
     amounts = memory.money_amounts(text)
-    if amounts:
-        gate = brief_gate(state)
-        if gate:
-            return gate
     refused = (
-        _check_discount(text, {}, action.target, recipients, state)
-        or _check_prices(amounts, action.target, recipients, state, registry)
-        or _check_claims(text, recipients, state, registry, action.args)
+        (_on(brief_gate(state), registry) if amounts else None)
+        or _on(_check_discount(text, {}, action.target, recipients, state), registry)
+        or _on(_check_prices(amounts, action.target, recipients, state, registry), registry)
+        or _on(_check_backing(text, recipients, state, registry), registry)
+        or _on(_check_citation(text, recipients, state, registry, action.args), registry)
     )
     if refused:
         return refused
@@ -351,19 +361,19 @@ def _decide_ask(action: Action, state: dict[str, Any], registry: Registry) -> De
     """A question to the owner's own people is internal. A question to a buyer reaches a buyer, so the
     opt-out, price, discount and claim rules apply to it (not the follow-up cap: it is a conversation)."""
     people = recipients_of(action.args)
-    blocked = blocked_people(people, state)
+    blocked = _on(blocked_people(people, state), registry)
     if blocked:
         return blocked
     if people and all(any(member in p for member in registry.owner.team) for p in people):
         return Decision("allow", "-", "Question to the owner's team.", people)
     text = text_of(action.args)
     amounts = memory.money_amounts(text)
-    gate = brief_gate(state) if amounts else None
     refused = (
-        gate
-        or _check_discount(text, {}, action.target, people, state)
-        or _check_prices(amounts, action.target, people, state, registry)
-        or _check_claims(text, people, state, registry, action.args)
+        (_on(brief_gate(state), registry) if amounts else None)
+        or _on(_check_discount(text, {}, action.target, people, state), registry)
+        or _on(_check_prices(amounts, action.target, people, state, registry), registry)
+        or _on(_check_backing(text, people, state, registry), registry)
+        or _on(_check_citation(text, people, state, registry, action.args), registry)
     )
     return refused or Decision("allow", "-", "Question within policy.", people)
 
@@ -371,18 +381,17 @@ def _decide_ask(action: Action, state: dict[str, Any], registry: Registry) -> De
 def _decide_quote(action: Action, state: dict[str, Any], registry: Registry) -> Decision:
     """A quote is a price put in front of a buyer, so the price, discount and claim rules apply to it."""
     people = recipients_of(action.args)
-    blocked = blocked_people(people, state)
-    if blocked:
-        return blocked
-    gate = brief_gate(state) or discovery_gate(state)
-    if gate:
-        return gate
     text = text_of(action.args)
     priced = {k: v for k, v in action.args.items() if PRICE_KEY_ARG.search(k)}
+    product = _product_of(action.args)
     refused = (
-        _check_discount(text, action.args, action.target, people, state)
-        or _check_prices(memory.price_values(priced), action.target, people, state, registry, _product_of(action.args))
-        or _check_claims(text, people, state, registry, action.args)
+        _on(blocked_people(people, state), registry)
+        or _on(brief_gate(state), registry)
+        or _on(discovery_gate(state), registry)
+        or _on(_check_discount(text, action.args, action.target, people, state), registry)
+        or _on(_check_prices(memory.price_values(priced), action.target, people, state, registry, product), registry)
+        or _on(_check_backing(text, people, state, registry), registry)
+        or _on(_check_citation(text, people, state, registry, action.args), registry)
     )
     return refused or Decision("notify", "-", "Quote within the approved prices, reported to the owner.", people)
 
@@ -447,11 +456,9 @@ def _check_prices(
     return None
 
 
-def _check_claims(
-    text: str, people: list[str], state: dict[str, Any], registry: Registry, args: dict[str, Any] | None = None
-) -> Decision | None:
+def _check_backing(text: str, people: list[str], state: dict[str, Any], registry: Registry) -> Decision | None:
+    """R6: every product figure is in the evidence."""
     figures = PERCENT.findall(text) + N_OF_M.findall(text)
-    cited = text + " " + " ".join(values_under(args or {}, {"evidence_refs", "evidence_ids", "evidence"}))
     if not figures:
         return None
     backing = backed_figures(registry, state).replace(" ", "")
@@ -463,6 +470,16 @@ def _check_claims(
                 f"The figure '{figure}' is in no claim or Owner Brief evidence. Use only figures from the evidence.",
                 people,
             )
+    return None
+
+
+def _check_citation(
+    text: str, people: list[str], state: dict[str, Any], registry: Registry, args: dict[str, Any] | None = None
+) -> Decision | None:
+    """R14: a product figure cites its evidence ID, in the text or in evidence_refs."""
+    if not PERCENT.findall(text) + N_OF_M.findall(text):
+        return None
+    cited = text + " " + " ".join(values_under(args or {}, {"evidence_refs", "evidence_ids", "evidence"}))
     world_ids = set(state["brief"].get("evidence_ids", []))
     if world_ids and not cites_evidence(cited, evidence_ids(registry, state)):
         return Decision(

@@ -1,5 +1,7 @@
-# The owner's registry entry. Rules marked enforced_by: code are checked by sales_agent/policy.py
-# before every world write. Rules marked prompt are in every agent's instructions.
+# The owner's settings. Rules marked enforced_by: code are checked by sales_agent/policy.py before every
+# world write, and only while they are marked so here: switch one to prompt, or delete it, and its check
+# stops. Rules marked prompt are in every agent's instructions. The loader refuses a code rule that
+# has no check in code (registry.CODE_CHECKS), so this file never promises what code does not do.
 name: Tsion (owner)
 goal:
   text: 5 qualified calls booked in 4 weeks
@@ -7,6 +9,11 @@ goal:
   target: 5
   weeks: 4
 follow_up_cap_per_week: 2
+# The lead plans every this many simulated days. Every day on GPT-6.1 Terra would not fit the run's
+# cost cap over the Final Run's 28 days. Owner changes and team chat still reach it at once.
+lead_every_days: 2
+# Pending approvals read per tick or chat event, in code, with no model call.
+approval_polls_per_event: 5
 # The owner's own people. A chat message from one of them is an internal instruction for the lead
 # (a rule change applies at once); a chat message from anyone else is a prospect's untrusted text.
 team: [jordan, alverez, nadia, haddad, benito, morales, owner, operations, finance]
