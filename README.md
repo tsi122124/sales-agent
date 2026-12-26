@@ -1,6 +1,6 @@
 # Sales agent: an operator agent for Sim Hours' Market Week
 
-An AI sales team that sells my Week 2 delivery harness to software buyers in Sim Hours' Market Week. It answers buyers by email and chat, books discovery calls, asks the owner for discounts and approvals, and places pilot orders. The owner's rules are enforced in code, every world write happens exactly once, and the owner can stop it at any moment.
+An AI sales team that sells my Week 2 delivery harness to software buyers in Sim Hours' Market Week. It answers buyers by email and chat, books discovery calls, asks the owner for discounts and approvals, and places pilot orders. Code enforces 14 of the owner's 17 rules, a retried world write is never made twice, and the owner can stop it at any moment.
 
 It serves the operator contract v1 (`operator@1.0.0`) over Sim Hours' relay transport.
 
