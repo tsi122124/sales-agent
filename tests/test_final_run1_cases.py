@@ -28,7 +28,7 @@ from sales_agent.agent import Team, build_handler
 from sales_agent.contract import Runs
 from sales_agent.executor import transient_failure
 from sales_agent.llm import ModelUnavailable
-from sales_agent.policy import asked_to_order, offered_discount, text_of
+from sales_agent.policy import asked_to_order, offered_discount, quoted_amounts, text_of
 from sales_agent.relay import call_tool
 from sales_agent.world import ToolInfo, check_args
 from tests.fakes import ScriptedModel
@@ -561,3 +561,24 @@ async def test_a_stage_the_world_refused_is_not_counted_as_set(runs: Runs) -> No
     world.refuse_stage = ""
     await deliver(runs, world, ScriptedModel({"conversation": [step]}), "MW-09")
     assert len(world.writes("crm_upsert_lead")) == 2 and not traced(runs, "record_unchanged")
+
+
+@pytest.mark.parametrize("event_id", ["MW-08", "MW-09"])
+async def test_the_replies_r4_refused_in_the_objections_phase_are_sent(runs: Runs, event_id: str) -> None:
+    """Word for word through the whole action path, at the price then in force, $4,000. The regression replay
+    showed the message path never handed R4 the subject, and that R3 read "can't send a $3,200 quote" as a quote."""
+    await open_run(runs)
+    world = FinalWorld("objections")
+    reply = {
+        "channel_id": "brand_email",
+        "to": "liam@brightforge.example",
+        "payload": REFUSED_IN_ATTEMPT_2[event_id],
+        "evidence_refs": ["ev-deterministic-replay"],
+    }
+    await deliver(runs, world, ScriptedModel({"conversation": [act("world_channel_send", **reply)]}), "MW-09")
+    assert refusals(runs) == [] and len(world.writes("world_channel_send")) == 1
+
+
+def test_a_curly_apostrophe_declines_like_a_straight_one() -> None:
+    assert not offered_discount("We can’t offer a discount on the pilot.")
+    assert quoted_amounts("I can’t send a $3,200 quote. The pilot is $4,000.") == [4000.0]

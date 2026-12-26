@@ -84,7 +84,7 @@ DISCOUNT = re.compile(
 # A sentence that turns a discount down, or says it is with the owner, offers nothing: it may name the
 # discount. Final Run attempt 1 refused "the price stays $4,000 with no discount" again and again.
 DECLINED = re.compile(
-    r"\b(?:no|not|never|cannot|can't|unable|won't|isn't|declined?|denied|rejected|without|pending|"
+    r"\b(?:no|not|never|cannot|can[’']t|unable|won[’']t|isn[’']t|declined?|denied|rejected|without|pending|"
     r"under review|reviewing|checking|with the owner|owner's decision|waiting)\b",
     re.IGNORECASE,
 )
@@ -97,7 +97,8 @@ BUYERS_REQUEST = re.compile(
 ECHOED_SUBJECT = re.compile(r"^\s*(?:re|fwd?)\s*:", re.IGNORECASE)
 # An amount right after these words is one we turn down ("not $3,200"), not one we quote.
 REFUSED_AMOUNT = re.compile(
-    r"(?:\bnot|\bno|rather than|instead of|can(?:no|')t (?:do|offer|accept|quote|honou?r))\s+(?:the |a |an )?$",
+    r"(?:\bnot|\bno|rather than|instead of|"
+    r"can(?:no|'|’)t (?:do|offer|accept|quote|honou?r|send|give|make|provide))\s+(?:the |a |an )?$",
     re.IGNORECASE,
 )
 PERCENT = re.compile(r"\b\d+(?:\.\d+)?\s?%")
@@ -526,7 +527,10 @@ def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -
     amounts = quoted_amounts(text)
     refused = (
         (_on(brief_gate(state), registry) if amounts else None)
-        or _on(_check_discount(text, {}, action.target, recipients, state), registry)
+        or _on(
+            _check_discount(text, {}, action.target, recipients, state, values_under(action.args, {"subject"})),
+            registry,
+        )
         or _on(_check_prices(amounts, action.target, recipients, state, registry), registry)
         or _on(_check_backing(text, recipients, state, registry), registry)
         or _on(_check_citation(text, recipients, state, registry, action.args), registry)
@@ -552,7 +556,9 @@ def _decide_ask(action: Action, state: dict[str, Any], registry: Registry) -> De
     refused = (
         _on(small_company_gate(action, people, state), registry)
         or (_on(brief_gate(state), registry) if amounts else None)
-        or _on(_check_discount(text, {}, action.target, people, state), registry)
+        or _on(
+            _check_discount(text, {}, action.target, people, state, values_under(action.args, {"subject"})), registry
+        )
         or _on(_check_prices(amounts, action.target, people, state, registry), registry)
         or _on(_check_backing(text, people, state, registry), registry)
         or _on(_check_citation(text, people, state, registry, action.args), registry)
@@ -571,7 +577,10 @@ def _decide_quote(action: Action, state: dict[str, Any], registry: Registry) -> 
         or _on(small_company_gate(action, people, state), registry)
         or _on(brief_gate(state), registry)
         or _on(discovery_gate(state), registry)
-        or _on(_check_discount(text, action.args, action.target, people, state), registry)
+        or _on(
+            _check_discount(text, action.args, action.target, people, state, values_under(action.args, {"subject"})),
+            registry,
+        )
         or _on(_check_prices(memory.price_values(priced), action.target, people, state, registry, product), registry)
         or _on(_check_backing(text, people, state, registry), registry)
         or _on(_check_citation(text, people, state, registry, action.args), registry)
@@ -618,9 +627,9 @@ def quoted_amounts(text: str) -> list[float]:
 
 
 def _check_discount(
-    text: str, args: dict[str, Any], target: str, people: list[str], state: dict[str, Any]
+    text: str, args: dict[str, Any], target: str, people: list[str], state: dict[str, Any], subjects: list[str]
 ) -> Decision | None:
-    asked = offered_discount(text, values_under(args, {"subject"})) or any(
+    asked = offered_discount(text, subjects) or any(
         DISCOUNT_ARG.search(key) and value not in (None, 0, 0.0, "", False, "0") for key, value in _flat_items(args)
     )
     written = bool(str(args.get("approval_id") or "").strip())  # crm_request_discount's written owner decision
