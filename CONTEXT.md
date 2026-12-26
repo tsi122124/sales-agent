@@ -20,6 +20,16 @@ The budget cuts only sections that can lose their tail and stay true, such as me
 
 So commitments survive any compaction. A promise made to a buyer, an approval the owner gave, or a rule the owner's people stated is never dropped to make room.
 
+## When sources disagree
+
+| Conflict | What wins | Where |
+|---|---|---|
+| An owner change against an older brief page or price | The owner change. The old price is marked `superseded_by`, and the policy checks only prices still in force | `sales_agent/memory.py` (`set_prices`, `approved_amounts`), and the `owner.changed` task in `sales_agent/agent.py` |
+| A buyer's message against an owner rule | The owner rule, checked in code whatever the model concludes | `sales_agent/policy.py` |
+| The model's new wording against a write already recorded as pending | The recorded write | `sales_agent/executor.py` (`_write`) |
+
+There is no general rule for two sources that disagree on anything else. The model then sees both, and only the code checks on its actions limit the harm (CLAIMS.md G23).
+
 ## Measured sizes
 
 Every model step traces the size of each section, in characters, under `context_chars` in its `agent_step` trace. From Final Run attempt 2 (`traces/final-attempt-2/traces.jsonl`):

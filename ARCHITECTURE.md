@@ -4,6 +4,8 @@
 
 A lead agent and four specialists (outreach, conversation, research, pilot) are records in `registry/agents/`. One loop in our own code runs them. The models only propose actions. Every world write goes through one code path, the executor. That path is the single writer (decision D1).
 
+In the recorded runs, only the lead, conversation and pilot agents made model calls. Outreach and research are built and registered, but no run has used them yet (CLAIMS.md G22).
+
 ```mermaid
 flowchart TB
     subgraph SimHours[Sim Hours]
@@ -37,6 +39,19 @@ flowchart TB
 - **Outgoing writes:** a transactional outbox. The key is `run|event|tool|target`, and the idempotency key is its hash, so a retry sends the same key with the same stored arguments.
 - **Across events:** the record guard skips a CRM write that repeats a successful one. Orders go once per lead, and follow-ups are capped at 2 a week.
 - **Redelivery:** a deferred event delivered again resumes from its checkpoint. Its writes keep their keys.
+
+### If the process dies around a write
+
+The outbox entry is saved as `pending` before the world is called, and as `done` after the world replies (`executor.py`, `_write`). On restart, the event left in progress is taken over (`store.claim_event`).
+
+| The process died | What the outbox holds | What happens when the agent makes that write again |
+|---|---|---|
+| Before the entry was saved | Nothing | The write is made for the first time |
+| After the entry was saved, before the world took it | `pending` | The stored arguments are sent with the same idempotency key. The world takes the write once |
+| After the world took it, before the reply was saved | `pending` | The same call is sent. The agent cannot tell this case from the one above, so it relies on the world to recognise the key |
+| After the reply was saved | `done` | The stored result is returned and nothing is sent |
+
+Two limits apply. No run has had a real crash in the middle of an event. And the reply is saved just before the agent's own notes, so a crash between the two keeps the write but can lose the note about it (CLAIMS.md G19).
 
 ## Control
 
