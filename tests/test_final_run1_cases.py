@@ -582,3 +582,16 @@ async def test_the_replies_r4_refused_in_the_objections_phase_are_sent(runs: Run
 def test_a_curly_apostrophe_declines_like_a_straight_one() -> None:
     assert not offered_discount("We can’t offer a discount on the pilot.")
     assert quoted_amounts("I can’t send a $3,200 quote. The pilot is $4,000.") == [4000.0]
+
+
+async def test_a_booking_without_a_slot_is_never_sent(runs: Runs) -> None:
+    """Final Run attempt 3, MW-18: a booking went out with slot "", and the world answered invalid_args."""
+    await open_run(runs)
+    world = FinalWorld("outreach")
+    steps = [
+        act("calendar_book_call", lead_id="c4", slot="", attendees="mateo"),
+        act("calendar_book_call", lead_id="c4", slot="d3-1000", attendees="mateo"),
+    ]
+    await deliver(runs, world, ScriptedModel({"conversation": steps}), "MW-07")
+    assert [w["slot"] for w in world.writes("calendar_book_call")] == ["d3-1000"]
+    assert len(traced(runs, "args_rejected")) == 1

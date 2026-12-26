@@ -736,7 +736,9 @@ class Team:
                 agent,
                 f"The owner {approval['decision']} the {approval.get('purpose')} request for {target or 'unknown'} "
                 f"(approval {key}). Continue the work it was for: if approved, do the approved step (the order, "
-                "the quote or the price); if denied, tell the prospect honestly and record the outcome.",
+                "the quote or the price) now, with this approval id. The approval is the owner's written yes and "
+                "records the buyer's own request, so do not hand the lead back or ask the buyer to confirm again. "
+                "If denied, tell the prospect honestly and record the outcome.",
                 target if "@" in target else "",
             )
         return None

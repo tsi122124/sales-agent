@@ -179,6 +179,13 @@ class Executor:
             self.run.store.trace(self.event_id, "args_rejected", agent=agent, tool=tool, problems=problems)
             return {"error": "invalid arguments, nothing was sent: " + "; ".join(problems)}
         props = info.schema.get("properties") or {}
+        if info.is_write and "book" in tool.lower() and "slot" in props and not str(args.get("slot") or "").strip():
+            # Final Run attempt 3, MW-18: a booking went out with slot "" and the world refused it.
+            self.run.store.trace(self.event_id, "args_rejected", agent=agent, tool=tool, problems=["slot is empty"])
+            return {
+                "error": "invalid arguments, nothing was sent: slot is empty. Read the free slots with the "
+                "calendar's list-slots tool first, then book one of them."
+            }
         for field_name in ["lead_id"] + (["subject"] if info.kind == "approval" else []):
             if field_name not in props or not info.is_write:
                 continue
