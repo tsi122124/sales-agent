@@ -125,11 +125,15 @@ class Executor:
         if problems:
             self.run.store.trace(self.event_id, "args_rejected", agent=agent, tool=tool, problems=problems)
             return {"error": "invalid arguments, nothing was sent: " + "; ".join(problems)}
-        if info.kind == "approval" and "subject" in (info.schema.get("properties") or {}):
-            fixed = self._lead_subject(agent, tool, args)
+        props = info.schema.get("properties") or {}
+        for field_name in ["lead_id"] + (["subject"] if info.kind == "approval" else []):
+            if field_name not in props or not info.is_write:
+                continue
+            fixed = self._lead_field(agent, tool, args, field_name)
             if isinstance(fixed, str):
-                subject = args.get("subject")
-                self.run.store.trace(self.event_id, "subject_refused", agent=agent, tool=tool, subject=subject)
+                self.run.store.trace(
+                    self.event_id, "lead_refused", agent=agent, tool=tool, field=field_name, given=args.get(field_name)
+                )
                 return {"error": fixed}
             args = fixed
         if not info.is_write:
@@ -209,13 +213,13 @@ class Executor:
             notes.extend(self._scan_leads(result, now))
         return " ".join(n for n in notes if n)
 
-    def _lead_subject(self, agent: str, tool: str, args: dict[str, Any]) -> dict[str, Any] | str:
-        """An approval request names its prospect's lead_id as subject, exactly as the CRM shows it: the
-        world rejects an order id or a company name there, even in a valid request (tutor's note, Market
-        Week). A subject that names exactly one known lead is set to that lead_id. Anything else is
-        refused with the fix, before it reaches the world."""
+    def _lead_field(self, agent: str, tool: str, args: dict[str, Any], field_name: str) -> dict[str, Any] | str:
+        """A write names its prospect by lead_id exactly as the CRM shows it. The grader ties a write to
+        its case by that value, and the world rejects an approval whose subject is an order id or a
+        company name, even in a valid request (tutor's note, Market Week). A value that names exactly
+        one known lead is set to that lead_id. Anything else is refused with the fix, before the world."""
         leads: dict[str, str] = self.state.get("leads") or {}
-        subject = str(args.get("subject") or "")
+        subject = str(args.get(field_name) or "")
         if not leads or subject in leads:
             return args
         tokens = set(re.split(r"[^a-z0-9_]+", subject.lower()))
@@ -226,12 +230,12 @@ class Executor:
         }
         if len(named) != 1:
             return (
-                f"subject must be the prospect's lead_id exactly as the CRM shows it, one of {sorted(leads)}. "
-                "Not an order id or a company name. Nothing was sent."
+                f"{field_name} must be the prospect's lead_id exactly as the CRM shows it, one of {sorted(leads)}. "
+                "Not an order id, a person or a company name. Nothing was sent."
             )
         lead = named.pop()
-        self.run.store.trace(self.event_id, "subject_set_to_lead", agent=agent, tool=tool, was=subject, now=lead)
-        return {**args, "subject": lead}
+        self.run.store.trace(self.event_id, "lead_set", agent=agent, tool=tool, field=field_name, was=subject, now=lead)
+        return {**args, field_name: lead}
 
     def _learn_channels(self, result: Any) -> str:
         """Map each channel to the person who owns it, so a send that names only a channel_id is still

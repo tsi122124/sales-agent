@@ -207,3 +207,17 @@ async def test_two_approvals_for_different_leads_never_share_a_key(runs: Runs) -
     await deliver(runs, world, ScriptedModel({"conversation": same_words}), event("p1-mail"))
     keys = [a["idempotency_key"] for a in world.writes("teamchat_request_approval")]
     assert len(keys) == 2 and keys[0] != keys[1]
+
+
+async def test_every_write_names_its_lead_exactly_as_the_crm_shows_it(runs: Runs) -> None:
+    """The grader ties a write to its case by lead_id, so a person id or a company name there would
+    leave the case without its writes."""
+    await open_run(runs)
+    world = Run2World()
+    stage = {"stage": "contacted", "reason": "Replied to their question."}
+    steps = [
+        act("crm_upsert_lead", lead_id="Solis Analytics", **stage),  # company name: set to p1
+        act("crm_upsert_lead", lead_id="p3_sec", **stage),  # names no lead: refused
+    ]
+    await deliver(runs, world, ScriptedModel({"conversation": steps}), event("p1-mail"))
+    assert [w["lead_id"] for w in world.writes("crm_upsert_lead")] == ["p1"]
