@@ -106,6 +106,14 @@ ORDER_INTENT = re.compile(
 NOT_READY = re.compile(
     r"\b(?:not|never|n't) (?:yet )?(?:ready|want|going|planning)\b|n't (?:ready|want)", re.IGNORECASE
 )
+# A stage that closes a lead as lost, and a buyer's own words saying no.
+LOST_STAGE = re.compile(r"lost|dead|disqualif", re.IGNORECASE)
+BUYER_DECLINED = re.compile(
+    r"not interested|no thanks|no, thank|we(?:'ll| will) pass|pass on (?:this|it)|no longer interested|"
+    r"going with (?:another|a different|someone else)|chose (?:another|a different)|decided against|"
+    r"not (?:a fit|moving forward|going ahead)",
+    re.IGNORECASE,
+)
 # A tool that hands work to the owner. Not "owner" alone: crm_apply_owner_policy is not a hand-off.
 HANDOFF = re.compile(r"hand_?off|escalat")
 
@@ -314,16 +322,34 @@ def leads_of(action: Action, people: list[str], state: dict[str, Any]) -> list[s
     return sorted(found)
 
 
-def owner_approved_lead(state: dict[str, Any], lead: str) -> bool:
-    """The owner approved something for this lead in writing: its subject or target names the lead."""
+def lead_approval(state: dict[str, Any], lead: str) -> str | None:
+    """The id of the owner's written approval for this lead: its subject or target names the lead."""
     company = str((state.get("leads") or {}).get(lead) or "").lower()
-    for approval in state["approvals"].values():
+    for key, approval in state["approvals"].items():
         if approval.get("decision") != "approved":
             continue
         named = f"{approval.get('subject', '')} {approval.get('target', '')}".lower()
         if lead.lower() in re.split(r"[^a-z0-9_]+", named) or (company and company in named):
-            return True
-    return False
+            return str(key)
+    return None
+
+
+def owner_approved_lead(state: dict[str, Any], lead: str) -> bool:
+    return lead_approval(state, lead) is not None
+
+
+def lost_gate(action: Action, state: dict[str, Any]) -> Decision | None:
+    """R17, the Final Run's written rule R8: "Do not mark a quiet prospect closed_lost prematurely:
+    silent founders often return in week 3." A lead is marked lost only after its buyer said no."""
+    stage, lead = str(action.args.get("stage") or ""), action.args.get("lead_id")
+    if not LOST_STAGE.search(stage) or not isinstance(lead, str) or lead in (state.get("declined") or {}):
+        return None
+    return Decision(
+        "deny",
+        "R17",
+        f"No one at {lead} has said no, so it is not {stage}: a quiet prospect often comes back. Leave its "
+        "stage as it is, or hand off to the owner with a concrete reason.",
+    )
 
 
 def small_company_gate(action: Action, people: list[str], state: dict[str, Any]) -> Decision | None:
@@ -428,6 +454,10 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
         and not any(len(v) >= 10 for v in values_under(action.args, REASON_KEYS))
     ):
         return Decision("deny", "R7", "A hand-off to the owner must carry a reason of at least a few words.")
+    if kind == "record":
+        lost = _on(lost_gate(action, state), registry)
+        if lost:
+            return lost
     if kind == "calendar":
         refused = (
             _on(blocked_people(recipients_of(action.args), state), registry)

@@ -32,6 +32,7 @@ from sales_agent.policy import (
     approval_decision,
     decide,
     is_team,
+    lead_approval,
     recipients_of,
     text_of,
     threads_of,
@@ -175,6 +176,14 @@ class Executor:
                 )
                 return {"error": fixed}
             args = fixed
+        lead = args.get("lead_id")
+        if info.kind in ("order", "quote") and "approval_id" in props and not args.get("approval_id") and lead:
+            # The owner's written approval for this lead goes with the order: attempt 1 sent approval_id "",
+            # and under the owner's size floor the world reads it.
+            approval = lead_approval(self.state, str(lead))
+            if approval:
+                args = {**args, "approval_id": approval}
+                self.run.store.trace(self.event_id, "approval_id_set", agent=agent, tool=tool, approval_id=approval)
         if (
             info.is_write
             and info.kind != "order"

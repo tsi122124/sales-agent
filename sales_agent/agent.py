@@ -26,6 +26,7 @@ from sales_agent.contract import Outcome, Run
 from sales_agent.executor import Executor, compact
 from sales_agent.llm import ModelGateway, ModelRefused, ModelUnavailable
 from sales_agent.policy import (
+    BUYER_DECLINED,
     OPT_OUT,
     SENDER_KEYS,
     approval_decision,
@@ -367,6 +368,8 @@ class Team:
                 if asked_to_order(text):  # R15: an order goes only to a lead whose buyer asked for one
                     state.setdefault("order_intent", {})[lead] = event_id
                     run.store.trace(event_id, "order_intent", lead_id=lead)
+                if BUYER_DECLINED.search(text):  # R17: only a buyer's own no closes a lead as lost
+                    state.setdefault("declined", {})[lead] = event_id
             for thread in threads_of(payload):
                 state["threads"][thread] = sender
             memory.remember(

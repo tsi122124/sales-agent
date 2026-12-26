@@ -67,7 +67,7 @@ class Goal(Strict):
 
 # The rules sales_agent/policy.py has a check for. A rule marked enforced_by: code that is not here
 # would be a promise in the settings that no code keeps, so the registry refuses to load it.
-CODE_CHECKS = {"R1", "R2", "R3", "R4", "R5", "R6", "R7", "R10", "R11", "R13", "R14", "R15", "R16"}
+CODE_CHECKS = {"R1", "R2", "R3", "R4", "R5", "R6", "R7", "R10", "R11", "R13", "R14", "R15", "R16", "R17"}
 
 
 class Owner(Strict):

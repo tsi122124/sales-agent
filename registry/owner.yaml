@@ -108,3 +108,8 @@ rules:
     owner: Tsion
     scope: business
     enforced_by: code
+  - id: R17
+    text: A lead is marked lost only after its buyer said no. A quiet prospect stays open, since silent founders often come back.
+    owner: Tsion
+    scope: business
+    enforced_by: code

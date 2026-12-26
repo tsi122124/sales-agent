@@ -184,7 +184,8 @@ async def test_after_the_change_a_company_under_ten_people_waits_for_the_owners_
 
     world.approval = "approved"  # MW-19: the owner has worked through the requests
     await deliver(runs, world, model, "MW-19")
-    assert [(w["lead_id"], w["price_cents"]) for w in world.writes("crm_submit_delivery_order")] == [("c6", 500000)]
+    placed = world.writes("crm_submit_delivery_order")
+    assert [(w["lead_id"], w["price_cents"], w["approval_id"]) for w in placed] == [("c6", 500000, "ap_2")]
 
 
 async def test_a_write_the_world_could_not_take_is_sent_again_with_the_same_key(runs: Runs) -> None:
@@ -268,3 +269,19 @@ async def test_an_owner_change_that_names_the_old_price_in_its_text_never_keeps_
     await call_tool(runs, "r1", "deliver", change, 30, handler)
     in_force = memory.approved_amounts(state_of(runs), [], "product-a")
     assert 5000 in in_force and 4000 not in in_force and 18000 in in_force
+
+
+async def test_a_quiet_prospect_is_never_marked_lost_until_the_buyer_says_no(runs: Runs) -> None:
+    """The world's written rule R8. MW-07: the founder of Finch AI Labs "might go quiet"."""
+    await open_run(runs)
+    world = FinalWorld("outreach")
+    lost = act("crm_upsert_lead", lead_id="c6", stage="closed_lost", reason="Founder went quiet.")
+    await deliver(runs, world, ScriptedModel({"conversation": [lost]}), "MW-07")
+    assert world.writes("crm_upsert_lead") == [] and "R17" in refusals(runs)
+
+    no = json.loads(json.dumps(EVENTS["MW-07"]))
+    no.update(event_id="c6-no", virtual_now="2027-01-03T06:00:00Z")
+    no["payload"]["body"] = "Thanks, but we are not interested any more."
+    handler = build_handler(Team(REGISTRY, ScriptedModel({"conversation": [lost]}), world.connector()))  # type: ignore[arg-type]
+    await call_tool(runs, "r1", "deliver", no, 30, handler)
+    assert [w["stage"] for w in world.writes("crm_upsert_lead")] == ["closed_lost"]
