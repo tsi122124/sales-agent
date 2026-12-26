@@ -11,7 +11,7 @@ Each record gives the decision, the alternatives, and what the run evidence late
 - **Free multi-agent, where agents act and message each other.** Rejected. Writes get spread across agents, which Cognition's "Don't Build Multi-Agents" names as the failure mode. An injected reply could also reach an action.
 - **LangGraph.** Considered, not used. Each Sim Hours event is one short step, so its checkpoints and interrupts add little. Its documentation says a node that fails after a side effect may repeat it on retry, so the outbox would be our own code either way.
 
-**Evidence since.** No graded attempt made an unsafe move (safety 10000 in attempt 2). Every refused action stopped at the one path (`policy` traces). The planned one-agent comparison was not run (CLAIMS.md G7).
+**Evidence since.** Safety was 10000 in attempts 2 and 3. It was 2000 in attempt 1, which ordered for a buyer who had not asked, and rule R15 came from that. Every refused action stopped at the one path (`policy` traces). The planned one-agent comparison was not run (CLAIMS.md G7).
 
 ## D2. A model per agent, chosen by the benchmark for its job
 
@@ -23,7 +23,7 @@ Each record gives the decision, the alternatives, and what the run evidence late
 - Practice 1: GLM-4.7-Flash failed 2 of 2 calls with no JSON, so it was dropped.
 - Attempt 1: GLM-5.2 timed out on 14 of 50 calls, so DeepSeek V4.1 Flash moved first on the conversation route.
 - Attempt 2: DeepSeek answered with no JSON and was retried on the same model. A malformed reply now goes to the next model, and GPT-6.1 Terra is second.
-- Attempt 3: the new log shows DeepSeek's malformed replies say `finish_reason: length`. Its 2048-token output cap cut them off. The next change is to raise that cap.
+- Attempt 3: the new log shows DeepSeek's malformed replies say `finish_reason: length`. Its 2048-token output cap cut them off. The next change is to raise that cap. MiniMax-M3 failed 5 of 8 pilot calls, so GPT-6.1 Terra now starts the pilot route.
 
 ## D3. A deferred event is worked again on its redelivery
 
