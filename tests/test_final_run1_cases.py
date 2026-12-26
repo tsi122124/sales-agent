@@ -69,6 +69,7 @@ class FinalWorld:
         self.approval = "pending"
         self.ask_delay_s = 0.0  # the real world took about 20 s per ask_person
         self.down = False  # every call fails, as a world that cannot be reached
+        self.refuse_stage = ""  # an upsert to this stage gets the world's invalid_stage_transition
         self.orders_unavailable = False  # an error window on the order tool, which lasts in virtual time
 
     async def list_tools(self) -> list[ToolInfo]:
@@ -94,6 +95,12 @@ class FinalWorld:
             return json.loads(json.dumps(CASES["crm_list_leads"]))
         if name == "ask_person":
             return envelope(name, {"persona_id": args["persona_id"], "reply": "Pilots start in week-1 to week-3."})
+        if name == "crm_upsert_lead" and args["stage"] == self.refuse_stage:
+            refused = {
+                "detail": "must contact or qualify before booking or proposing",
+                "error": "invalid_stage_transition",
+            }
+            return envelope(name, refused, "error")
         if name == "crm_upsert_lead" and self.unavailable:
             self.unavailable -= 1
             return json.loads(json.dumps(CASES["upsert_unavailable"]))
@@ -499,7 +506,8 @@ REFUSED_IN_ATTEMPT_2 = json.loads(
 
 @pytest.mark.parametrize("event_id", sorted(REFUSED_IN_ATTEMPT_2))
 def test_naming_the_buyers_own_discount_request_offers_no_discount(event_id: str) -> None:
-    assert not offered_discount(text_of({"payload": REFUSED_IN_ATTEMPT_2[event_id]}))
+    reply = REFUSED_IN_ATTEMPT_2[event_id]
+    assert not offered_discount(text_of({"payload": reply}), [reply["subject"]])
 
 
 @pytest.mark.parametrize(
@@ -508,6 +516,7 @@ def test_naming_the_buyers_own_discount_request_offers_no_discount(event_id: str
         "Per your request, we offer 20% off the pilot.",
         "Following your discount request, we can do a special price of $3,500.",
         "Re: Pilot pricing\nGood news: a 10% discount is yours.",
+        "Thanks Liam.\nRe: your note, 20% off is yours.",  # a body line is no subject, so no echo
         "We approved your request for a discount: 15% off.",
     ],
 )
@@ -540,3 +549,15 @@ async def test_a_discount_figure_put_forward_is_still_refused_by_r4(runs: Runs) 
     reply = {"channel_id": "brand_email", "to": "liam@brightforge.example", "payload": offer}
     await deliver(runs, world, ScriptedModel({"lead": [act("world_channel_send", **reply)]}), "MW-19")
     assert refusals(runs) == ["R4"] and world.writes("world_channel_send") == []
+
+
+async def test_a_stage_the_world_refused_is_not_counted_as_set(runs: Runs) -> None:
+    """The world's own refusal, from attempt 2's outbox: an invalid_stage_transition is no stage change."""
+    await open_run(runs)
+    world = FinalWorld("outreach")
+    world.refuse_stage = "proposal_sent"
+    step = act("crm_upsert_lead", lead_id="c2", stage="proposal_sent", reason="Sent the proposal.")
+    await deliver(runs, world, ScriptedModel({"conversation": [step]}), "MW-07")
+    world.refuse_stage = ""
+    await deliver(runs, world, ScriptedModel({"conversation": [step]}), "MW-09")
+    assert len(world.writes("crm_upsert_lead")) == 2 and not traced(runs, "record_unchanged")

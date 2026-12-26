@@ -591,16 +591,19 @@ def _targets(target: str, people: list[str]) -> list[str]:
     return [t for t in [target.lower(), *people] if t] or [""]
 
 
-def offered_discount(text: str) -> bool:
+def offered_discount(text: str, subjects: list[str] | None = None) -> bool:
     """True when a sentence puts a discount forward: it names one and neither declines nor defers it.
     The buyer's own request, named back to them, offers nothing. Final Run attempt 2 refused "Update on
     your discount request", "Re: Pilot pricing — 20% discount" and "I checked your request for a 20%
     discount", which cost MW-19 about 40 s. Only those words are taken out: whatever else the sentence
-    says is still checked, so "Per your request, we offer 20% off" is still refused."""
+    says is still checked, so "Per your request, we offer 20% off" is still refused. subjects: the
+    message's subject lines. Only one of those may be an echo; a body line starting "Re:" is still read."""
+    for subject in subjects or []:
+        if ECHOED_SUBJECT.match(subject):
+            text = text.replace(subject, " ")
     sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
     return any(
-        DISCOUNT.search(own) and not DECLINED.search(own)
-        for own in (BUYERS_REQUEST.sub(" ", s) for s in sentences if not ECHOED_SUBJECT.match(s))
+        DISCOUNT.search(own) and not DECLINED.search(own) for own in (BUYERS_REQUEST.sub(" ", s) for s in sentences)
     )
 
 
@@ -617,7 +620,7 @@ def quoted_amounts(text: str) -> list[float]:
 def _check_discount(
     text: str, args: dict[str, Any], target: str, people: list[str], state: dict[str, Any]
 ) -> Decision | None:
-    asked = offered_discount(text) or any(
+    asked = offered_discount(text, values_under(args, {"subject"})) or any(
         DISCOUNT_ARG.search(key) and value not in (None, 0, 0.0, "", False, "0") for key, value in _flat_items(args)
     )
     written = bool(str(args.get("approval_id") or "").strip())  # crm_request_discount's written owner decision
