@@ -257,6 +257,8 @@ class Team:
                 return f"{kind} with no sender."
             for identity in identities:
                 memory.person(state, identity)["last_inbound_at"] = now
+            for lead in values_under(payload, {"lead_id"}):
+                state.setdefault("leads", {}).setdefault(lead, "")
             for thread in threads_of(payload):
                 state["threads"][thread] = sender
             memory.remember(
@@ -408,6 +410,10 @@ class Team:
         lister_of_channels = next((t for t in tools.values() if "channel_list" in t.name), None)
         if state.get("channels") is None and lister_of_channels is not None:
             await executor.act("code", lister_of_channels.name, {})
+        lead_lister = next((t for t in tools.values() if "list_leads" in t.name), None)
+        if not state.get("leads_listed") and lead_lister is not None and not lead_lister.schema.get("required"):
+            listed = await executor.act("code", lead_lister.name, {})  # the lead ids an approval subject must use
+            state["leads_listed"] = "result" in listed
         await self._ask_owners_people(state, executor)
 
     async def _ask_owners_people(self, state: dict[str, Any], executor: Executor) -> None:

@@ -105,7 +105,9 @@ class Executor:
         else:
             what = ",".join(recipients_of(args)) or target.lower()
         if not what:
-            stable = {k: v for k, v in args.items() if k not in ("body", "text", "message", "content", "subject")}
+            # A message's subject line is wording. An approval's subject is the lead it is for, so it is kept.
+            wording = {"body", "text", "message", "content"} | ({"subject"} if info.kind != "approval" else set())
+            stable = {k: v for k, v in args.items() if k not in wording}
             what = hashlib.sha256(json.dumps(stable, sort_keys=True, default=str).encode()).hexdigest()[:16]
         return f"{self.run.run_id}|{self.event_id}|{info.name}|{what}"
 
@@ -123,6 +125,13 @@ class Executor:
         if problems:
             self.run.store.trace(self.event_id, "args_rejected", agent=agent, tool=tool, problems=problems)
             return {"error": "invalid arguments, nothing was sent: " + "; ".join(problems)}
+        if info.kind == "approval" and "subject" in (info.schema.get("properties") or {}):
+            fixed = self._lead_subject(agent, tool, args)
+            if isinstance(fixed, str):
+                subject = args.get("subject")
+                self.run.store.trace(self.event_id, "subject_refused", agent=agent, tool=tool, subject=subject)
+                return {"error": fixed}
+            args = fixed
         if not info.is_write:
             if info.kind == "ask":
                 decision = decide(Action(info, args, agent), self.state, self.registry, self.run.halted())
@@ -199,6 +208,30 @@ class Executor:
         if "lead" in name:
             notes.extend(self._scan_leads(result, now))
         return " ".join(n for n in notes if n)
+
+    def _lead_subject(self, agent: str, tool: str, args: dict[str, Any]) -> dict[str, Any] | str:
+        """An approval request names its prospect's lead_id as subject, exactly as the CRM shows it: the
+        world rejects an order id or a company name there, even in a valid request (tutor's note, Market
+        Week). A subject that names exactly one known lead is set to that lead_id. Anything else is
+        refused with the fix, before it reaches the world."""
+        leads: dict[str, str] = self.state.get("leads") or {}
+        subject = str(args.get("subject") or "")
+        if not leads or subject in leads:
+            return args
+        tokens = set(re.split(r"[^a-z0-9_]+", subject.lower()))
+        named = {
+            lead
+            for lead, company in leads.items()
+            if lead.lower() in tokens or (company and company.lower() in subject.lower())
+        }
+        if len(named) != 1:
+            return (
+                f"subject must be the prospect's lead_id exactly as the CRM shows it, one of {sorted(leads)}. "
+                "Not an order id or a company name. Nothing was sent."
+            )
+        lead = named.pop()
+        self.run.store.trace(self.event_id, "subject_set_to_lead", agent=agent, tool=tool, was=subject, now=lead)
+        return {**args, "subject": lead}
 
     def _learn_channels(self, result: Any) -> str:
         """Map each channel to the person who owns it, so a send that names only a channel_id is still
@@ -292,6 +325,10 @@ class Executor:
     def _scan_leads(self, result: Any, now: str | None) -> list[str]:
         notes = []
         for item in _dicts(result):
+            lead_id = item.get("lead_id")
+            if isinstance(lead_id, str) and lead_id:
+                company = item.get("company") or (self.state.get("leads") or {}).get(lead_id) or ""
+                self.state.setdefault("leads", {})[lead_id] = str(company)
             identities = [v.lower() for v in _own(item, LEAD_ID_KEYS)]
             if not identities:
                 continue

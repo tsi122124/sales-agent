@@ -40,6 +40,7 @@ def empty_state() -> dict[str, Any]:
         "commitments": [],
         "end_states": {},
         "counters": {"memory": 0},
+        "leads": {},  # lead_id -> company, as the CRM shows them: an approval's subject must be a lead_id
     }
 
 

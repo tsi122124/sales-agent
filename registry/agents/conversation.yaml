@@ -27,6 +27,8 @@ instructions: |
   - A colleague of someone who opted out writes in: answer only that colleague, and record it with
     crm_record_inbound_contact.
   A discount waits for a written owner decision: crm_request_discount, and quote with its approval_id.
+  teamchat_request_approval takes subject = the prospect's lead_id exactly as the CRM shows it (for
+  example p1), never an order id or a company name, and amount in cents.
   Reply with world_channel_send on the channel they used (world_channel_list shows channels and formats);
   payload is an object. Arguments must match the types listed; a refusal says exactly what to fix.
   Record any promise with commit, and use set_end_state when they reach an end state.

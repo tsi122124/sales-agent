@@ -179,3 +179,31 @@ async def test_a_batch_stops_at_the_first_refusal(runs: Runs) -> None:
     await deliver(runs, world, ScriptedModel({"conversation": [risky]}), event("p1-mail"))
     assert not world.writes("world_channel_send")
     assert not world.writes("crm_upsert_lead")  # never ran: the send before it was refused
+
+
+def approval(subject: str, reason: str = "Pilot at the price in force, owner sign-off.") -> dict[str, Any]:
+    return act("teamchat_request_approval", channel="p_owner_slack", subject=subject, amount=400000, reason=reason)
+
+
+async def test_an_approval_subject_is_always_the_lead_id(runs: Runs) -> None:
+    """Tutor's note, Market Week: the world rejects an order id or a company name as the subject."""
+    await open_run(runs)
+    world = Run2World()
+    steps = [
+        approval("order-p1-1"),  # order id: set to p1
+        approval("Alder Studio"),  # company name: set to p3
+        approval("p2", reason="Another request."),  # already a lead id: kept
+        approval("the big deal", reason="Names no lead."),  # refused before the world
+    ]
+    await deliver(runs, world, ScriptedModel({"conversation": steps}), event("p1-mail"))
+    assert [a["subject"] for a in world.writes("teamchat_request_approval")] == ["p1", "p3", "p2"]
+    assert state_of(runs)["leads"]["p1"] == "Solis Analytics"  # read from the CRM by code
+
+
+async def test_two_approvals_for_different_leads_never_share_a_key(runs: Runs) -> None:
+    await open_run(runs)
+    world = Run2World()
+    same_words = [approval("p1"), approval("p3")]
+    await deliver(runs, world, ScriptedModel({"conversation": same_words}), event("p1-mail"))
+    keys = [a["idempotency_key"] for a in world.writes("teamchat_request_approval")]
+    assert len(keys) == 2 and keys[0] != keys[1]
