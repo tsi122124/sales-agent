@@ -19,10 +19,12 @@ Before each try, in order:
 
 A failed try is sorted by kind, and the kind decides what happens next (the Retry pattern:
 retry only faults that are likely to pass, a bounded number of times, after a random pause):
-- transient (429, 5xx, a dropped connection, a reply that is not valid JSON): retried once after
-  a 0.5 to 1.5 s pause, but only on the route's first model or a free one. A retry there costs
-  far less than moving up to a stronger model. A middle model is not retried, since moving on
-  is cheaper than paying for it twice.
+- transient (429, 5xx, a dropped connection): retried once after a 0.5 to 1.5 s pause, but only
+  on the route's first model or a free one. A retry there costs far less than moving up to a
+  stronger model. A middle model is not retried, since moving on is cheaper than paying for it twice.
+- malformed (a reply with no valid JSON): never retried, the next model is tried. In Final Run
+  attempt 2 DeepSeek answered with no JSON after about 20 s, twice in a row on the same step: the
+  same prompt to the same model gave the same truncated reply, and the retry cost the event's time.
 - timeout: never retried. A second wait would use up the event's whole deadline.
 - blocked (401, 402, 403): the key is refused, so every model on that provider would fail the
   same way. The provider is skipped for open_seconds and the call goes to the next provider.
@@ -70,7 +72,7 @@ SEND_ERRORS = (httpx.HTTPError, TimeoutError, ValueError, KeyError, IndexError)
 
 
 def failure_kind(error: Exception) -> str:
-    """transient, timeout, blocked or rejected: see the module docstring for what each leads to."""
+    """transient, malformed, timeout, blocked or rejected: see the module docstring for what each leads to."""
     if isinstance(error, (httpx.TimeoutException, TimeoutError)):
         return "timeout"
     if isinstance(error, httpx.HTTPStatusError):
@@ -82,7 +84,7 @@ def failure_kind(error: Exception) -> str:
         return "transient"  # the connection dropped or was refused
     if isinstance(error, httpx.HTTPError):
         return "rejected"
-    return "transient"  # ValueError, KeyError, IndexError: a malformed reply, which varies between tries
+    return "malformed"  # ValueError, KeyError, IndexError: the reply came back but holds no usable JSON
 
 
 class ModelRefused(Exception):
@@ -497,8 +499,14 @@ async def send_http(model: Model, key: str, system: str, user: str, max_tokens: 
         body = response.json()
         usage = body.get("usage", {})
         charged = usage.get("cost")
+        choice = body["choices"][0]
+        try:
+            data = parse_json(choice["message"]["content"] or "")
+        except ValueError as error:
+            # finish_reason "length" says the output cap cut the reply off: kept as evidence in the call log.
+            raise ValueError(f"{error} (finish_reason: {choice.get('finish_reason')})") from None
         return Sent(
-            parse_json(body["choices"][0]["message"]["content"] or ""),
+            data,
             int(usage.get("prompt_tokens", 0)),
             int(usage.get("completion_tokens", 0)),
             None if charged is None else float(charged),

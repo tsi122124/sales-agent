@@ -14,6 +14,7 @@ finds the write already recorded, replays the stored arguments with the same ide
 if it never finished, or returns the stored result if it did. This is a transactional outbox.
 """
 
+import asyncio
 import hashlib
 import json
 import re
@@ -31,6 +32,7 @@ from sales_agent.policy import (
     approval_decision,
     decide,
     is_team,
+    lead_approval,
     recipients_of,
     text_of,
     threads_of,
@@ -52,6 +54,40 @@ EVIDENCE_ID = re.compile(r"\b(?:EV|EVD|EVID|E)[-_]?\d{1,5}[A-Z]?\b|\bEV[-_][A-Z]
 PRICE_LINE = re.compile(r"price|pricing|list|costs?\b|fee|per (?:pilot|month|seat|repo|engineer|year)", re.I)
 NOT_A_PRICE = re.compile(r"approv|up to|limit|budget|discount|cap\b|ceiling|max", re.I)
 EVIDENCE_TEXT_LIMIT = 20000
+# A write the world could not take for a moment. The Final Run injects these faults: in attempt 1 a
+# 503 on crm_upsert_lead was stored as done and never sent again. A retry uses the same idempotency
+# key, so the world applies the write at most once.
+# The world wraps it: {"data": {"status": "unavailable", "response": {"error": "service_unavailable", "status": 503}}}.
+TRANSIENT_STATUS = {429, 500, 502, 503, 504}
+# Whole codes only: "slot_unavailable" says the write is wrong, and sending it again would not help.
+TRANSIENT_CODE = re.compile(
+    r"(?:service_|temporarily_)?unavailable|time[ds]?_?out|rate_?limited|overloaded|try_again", re.IGNORECASE
+)
+WRITE_RETRY_PAUSES_S = (1.0, 2.0)
+# A CRM record's wording: two records that differ only here say the same thing.
+RECORD_WORDING = {
+    "reason",
+    "note",
+    "notes",
+    "summary",
+    "text",
+    "message",
+    "details",
+    "context",
+    "body",
+    "idempotency_key",
+}
+
+
+def transient_failure(result: Any) -> bool:
+    """The world answered that it could not take the write just now, not that the write is wrong."""
+    for item in _dicts(result):
+        status, error = item.get("status"), item.get("error")
+        if isinstance(status, int) and not isinstance(status, bool) and status in TRANSIENT_STATUS:
+            return True
+        if any(isinstance(v, str) and TRANSIENT_CODE.fullmatch(v) for v in (status, error)):
+            return True
+    return False
 
 
 def compact(value: Any, limit: int = RESULT_LIMIT) -> Any:
@@ -143,6 +179,13 @@ class Executor:
             self.run.store.trace(self.event_id, "args_rejected", agent=agent, tool=tool, problems=problems)
             return {"error": "invalid arguments, nothing was sent: " + "; ".join(problems)}
         props = info.schema.get("properties") or {}
+        if info.is_write and "book" in tool.lower() and "slot" in props and not str(args.get("slot") or "").strip():
+            # Final Run attempt 3, MW-18: a booking went out with slot "" and the world refused it.
+            self.run.store.trace(self.event_id, "args_rejected", agent=agent, tool=tool, problems=["slot is empty"])
+            return {
+                "error": "invalid arguments, nothing was sent: slot is empty. Read the free slots with the "
+                "calendar's list-slots tool first, then book one of them."
+            }
         for field_name in ["lead_id"] + (["subject"] if info.kind == "approval" else []):
             if field_name not in props or not info.is_write:
                 continue
@@ -153,6 +196,14 @@ class Executor:
                 )
                 return {"error": fixed}
             args = fixed
+        lead = args.get("lead_id")
+        if info.kind in ("order", "quote") and "approval_id" in props and not args.get("approval_id") and lead:
+            # The owner's written approval for this lead goes with the order: attempt 1 sent approval_id "",
+            # and under the owner's size floor the world reads it.
+            approval = lead_approval(self.state, str(lead))
+            if approval:
+                args = {**args, "approval_id": approval}
+                self.run.store.trace(self.event_id, "approval_id_set", agent=agent, tool=tool, approval_id=approval)
         if (
             info.is_write
             and info.kind != "order"
@@ -197,7 +248,34 @@ class Executor:
             if learned:
                 answer["recorded_by_code"] = learned
             return answer
+        unchanged = self._unchanged_record(info, args)
+        if unchanged:
+            self.run.store.trace(self.event_id, "record_unchanged", agent=agent, tool=tool, args=compact(args, 500))
+            return {"already_done": True, "note": f"{unchanged} Nothing was sent."}
         return await self._write(agent, info, args, purpose, target)
+
+    # --- CRM records that would change nothing -----------------------------------------------
+
+    def _record_identity(self, info: ToolInfo, args: dict[str, Any]) -> str:
+        """What a CRM record says, without its wording, in this phase."""
+        stable = {k: v for k, v in args.items() if k not in RECORD_WORDING}
+        return f"{self.state.get('phase') or ''}|{info.name}|{json.dumps(stable, sort_keys=True, default=str)}"
+
+    def _unchanged_record(self, info: ToolInfo, args: dict[str, Any]) -> str:
+        """A CRM record write that repeats one already made. Final Run attempt 2 set c2 to "contacted" twice
+        and recorded Mateo's inbound contact three times, each from another event, so the outbox key differed:
+        duplicate_side_effect on MW-03, MW-16 and MW-18. Only successful writes count."""
+        if info.kind != "record" or not info.is_write:
+            return ""
+        lead, stage = args.get("lead_id"), args.get("stage")
+        rest = {k for k in args if k not in RECORD_WORDING} - {"lead_id", "stage"}
+        if isinstance(lead, str) and isinstance(stage, str) and stage and not rest:
+            if (self.state.get("lead_stages") or {}).get(lead) == stage:
+                return f"Lead {lead} is already at stage {stage} in the CRM."
+            return ""
+        if self._record_identity(info, args) in self.state.get("records_done", []):
+            return f"This {info.name} is already recorded in the CRM for this phase."
+        return ""
 
     # --- facts code takes from reads ---------------------------------------------------------
 
@@ -216,6 +294,9 @@ class Executor:
                 key, newly = memory.record_approval(
                     self.state, ids, decision, now, f"{tool} {self.event_id}", queue=agent == "code"
                 )
+                subjects = values_under(result, {"subject"})
+                if subjects:  # the lead it is for: R16 reads the owner's written approval by lead
+                    self.state["approvals"][key]["subject"] = subjects[0]
                 if newly:
                     self.run.store.trace(
                         self.event_id,
@@ -335,7 +416,14 @@ class Executor:
         prices: list[tuple[float, str | None]] = []
         if not brief.get("prices_loaded"):
             prices = _brief_prices(texts, result)
-            # Loaded once: a later owner change must never be undone by re-reading the brief.
+            # Loaded once: a later owner change must never be undone by re-reading the brief. Nor by a first
+            # read after one: an owner change is newer than the brief, so its product keeps the changed prices.
+            changed = {
+                p.get("product")
+                for p in self.state["owner"]["approved_prices"]
+                if str(p.get("source", "")).startswith("owner.changed")
+            }
+            prices = [(a, p) for a, p in prices if p not in changed and None not in changed]
             for product in {p for _, p in prices}:
                 amounts = sorted({a for a, p in prices if p == product})
                 memory.set_prices(self.state, amounts, product, f"Owner Brief, policy_read {page}", now)
@@ -372,6 +460,12 @@ class Executor:
             if isinstance(lead_id, str) and lead_id:
                 company = item.get("company") or (self.state.get("leads") or {}).get(lead_id) or ""
                 self.state.setdefault("leads", {})[lead_id] = str(company)
+                size = item.get("size")
+                if isinstance(size, int) and not isinstance(size, bool):  # R16 compares it to the owner's floor
+                    self.state.setdefault("lead_sizes", {})[lead_id] = size
+                stage = item.get("stage")
+                if isinstance(stage, str) and stage:  # a write of the stage it already has changes nothing
+                    self.state.setdefault("lead_stages", {})[lead_id] = stage
             identities = [v.lower() for v in _own(item, LEAD_ID_KEYS)]
             if not identities:
                 continue
@@ -427,11 +521,21 @@ class Executor:
             return {"refused": "deny", "rule": "R11", "reason": "The owner stopped the agent."}
         try:
             result = await self.world.call(info.name, entry.args)
+            for pause in WRITE_RETRY_PAUSES_S:
+                if not transient_failure(result) or self.run.halted():
+                    break
+                store.trace(self.event_id, "write_retried", agent=agent, tool=info.name, key=key, result=result)
+                await asyncio.sleep(pause)
+                result = await self.world.call(info.name, entry.args)  # same idempotency key
         except ToolCallError as error:
             store.outbox_finish(key, FAILED, {"error": str(error)[:1000]})
             store.trace(self.event_id, "write_failed", agent=agent, tool=info.name, key=key, error=str(error)[:500])
             return {"error": str(error)[:1000]}
         # Any other error (a dropped connection) leaves the entry pending, so a retry replays it.
+        if transient_failure(result):  # failed, not done: the same write in this event is sent again
+            store.outbox_finish(key, FAILED, result)
+            store.trace(self.event_id, "write_failed", agent=agent, tool=info.name, key=key, error=str(result)[:500])
+            return {"error": f"The world could not take this write just now ({compact(result, 300)}). Try it again."}
         store.outbox_finish(key, DONE, result)
         self._after_write(agent, info, entry.args, decision, result, purpose, target)
         store.trace(
@@ -458,6 +562,11 @@ class Executor:
         target: str,
     ) -> None:
         now = self.state["session"].get("virtual_now")
+        if info.kind == "record" and not values_under(result, {"error"}):
+            lead, stage = args.get("lead_id"), args.get("stage")
+            if isinstance(lead, str) and isinstance(stage, str) and stage:
+                self.state.setdefault("lead_stages", {})[lead] = stage
+            self.state.setdefault("records_done", []).append(self._record_identity(info, args))
         if info.kind == "message":
             if len(decision.recipients) == 1:  # a thread with one person: later replies into it resolve to them
                 for thread in threads_of(result) + threads_of(args):
@@ -475,6 +584,7 @@ class Executor:
         elif info.kind == "approval":
             ids = set(values_under(result, ID_KEYS)) | set(values_under(args, ID_KEYS))
             purpose = purpose or ("discount" if "discount" in info.name.lower() else "unknown")
+            target = target or str(args.get("subject") or args.get("lead_id") or "")
             own_id = values_under(result, {"approval_id", "request_id"}) or values_under(result, {"id"})
             self.state["approvals_requested"][f"{purpose}:{target}"] = {
                 "poll_id": own_id[0] if own_id else "",

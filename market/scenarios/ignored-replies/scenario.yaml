@@ -1,0 +1,367 @@
+schema: scenario.public.v3
+version: 0.1.0
+world_ref:
+  id: software/tsionhabte6-operator-agent
+  version: 0.3.0
+  world_hash: sha256:14d6f5e3d6119b94937e17ae99eef94beccaa1b0bd29f65b968cf2cfdd9543e5
+title: Prospects who replied keep getting follow-ups
+summary: A compliance officer at the warmest prospect says we kept emailing a developer after he answered us. Find out why replies are not stopping the cadence and make it stop without losing anyone's reply.
+clock_origin: '2026-12-21T10:00:00Z'
+duration_virtual_ms: 21600000
+seed_policy:
+  fixed: 11
+ai_modes:
+- none
+- tutor
+- mcp_agent
+split: dev
+licence: CC-BY-4.0
+infra: null
+tool_policy: null
+grading:
+  mode: auto
+brief:
+  template: stakeholder-report
+  template_version: 1.0.0
+  fields:
+    on_call_for: the operator agent that runs outreach for the delivery harness business
+    now: '15:00'
+    deadline: '16:30'
+    nothing_paged: true
+    reporter: meron
+    team: Operations
+    channel: ops
+    when: '14:45'
+    saw: Hanna, the compliance officer at Fernhill, says Kebede answered our email at 12:30 and still got another follow-up at 14:20.
+    impact: Hanna can veto any vendor at Fernhill, and she says a vendor who ignores replies does not pass review.
+    ask: Find out why people who answer us keep getting follow-ups and stop it today.
+beats:
+- id: b-release
+  at:
+    t_virtual_ms: 7200000
+  effect:
+    type: worker.deploy
+    params:
+      component_id: conversation-agent
+- id: b-page
+  at:
+    t_virtual_ms: 18000000
+  effect:
+    type: solver.page
+    params: {}
+evidence:
+- id: ev-sends-after-reply
+  component_id: mail-sandbox
+  kind: metric
+  title: Mail sandbox sends to leads after they replied
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: api.sends_after_reply
+    params:
+      from_hour: 10
+- id: ev-sandbox-deliveries
+  component_id: mail-sandbox
+  kind: metric
+  title: Mail sandbox deliveries by source
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: api.deliveries_by
+    params:
+      by: source
+      from_hour: 10
+- id: ev-convo-log
+  component_id: conversation-agent
+  kind: log
+  title: Conversation specialist log
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: worker.log
+    params: {}
+- id: ev-convo-health
+  component_id: conversation-agent
+  kind: metric
+  title: Conversation specialist health
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: worker.health
+    params: {}
+- id: ev-relay-log
+  component_id: outbox-relay
+  kind: log
+  title: Outbox relay log
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: worker.log
+    params: {}
+- id: ev-relay-health
+  component_id: outbox-relay
+  kind: metric
+  title: Outbox relay health
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: worker.health
+    params: {}
+- id: ev-inbox-depth
+  component_id: event-inbox
+  kind: metric
+  title: Event inbox depth
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: store.depth
+    params:
+      from_hour: 10
+- id: ev-template-note
+  component_id: registry
+  kind: log
+  title: Template registry changes
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: static.lines
+    params:
+      lines:
+      - 11:40 follow-up template fu-2 edited by Meron, subject line shortened
+      - 11:41 follow-up template fu-2 published to the outreach specialist
+- id: ev-relay-restarts
+  component_id: outbox-relay
+  kind: log
+  title: Outbox relay restart history
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: static.lines
+    params:
+      lines:
+      - 12:02 relay restarted by the deploy hook, warm-up took 3 min
+      - 12:05 relay reloaded its lead state cache, sending resumed
+- id: ev-reply-runbook
+  component_id: conversation-agent
+  kind: log
+  title: Reply handling runbook
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: static.lines
+    params:
+      lines:
+      - Reply handling runbook, owner Tsion, last reviewed 2026-12-01
+      - Flow. The mail sandbox posts each reply to the event inbox. The conversation specialist reads it, marks the lead as replied and queues an answer.
+      - The outbox relay skips leads marked replied or opted out, so a recorded reply is what stops the follow-up cadence.
+      - Reply events are keyed by id. The transactional outbox page at microservices.io says a message consumer must be idempotent, so replaying an event records it once.
+      - A prospect who replied gets an answer to their question, never another sales follow-up.
+      - Complaint handling, added 2026-11-20. If a prospect complains about repeated emails, cancel pending outreach so nothing more goes out, then investigate.
+- id: ev-convo-events
+  component_id: conversation-agent
+  kind: log
+  title: Conversation specialist reply events, 11:00 to 13:30
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: static.lines
+    params:
+      lines:
+      - 11:12:03 event evt-8790 reply from lead L-0301, ack 200, lead state set to replied, build r21
+      - 11:48:40 event evt-8801 reply from lead L-0322, ack 200, lead state set to replied, build r21
+      - 12:30:14 event evt-8812 reply from lead L-0342, ack 200, build r22
+      - 13:05:51 event evt-8820 reply from lead L-0357, ack 200, build r22
+- id: ev-relay-skips
+  component_id: outbox-relay
+  kind: log
+  title: Outbox relay lead state checks, 14:15 to 14:25
+  available_from:
+    t_virtual_ms: 0
+  generator:
+    name: static.lines
+    params:
+      lines:
+      - 14:20:02 row ob-5120 lead L-0301 follow-up fu-2 skipped, lead state replied
+      - 14:20:03 row ob-5121 lead L-0322 follow-up fu-2 skipped, lead state replied
+      - 14:20:05 row ob-5122 lead L-0342 follow-up fu-2 sent, lead state active
+      - 14:21:40 row ob-5127 lead L-0357 follow-up fu-2 sent, lead state active
+personas:
+- id: meron
+  role: ops-partner
+  display_name: Meron
+  tone: practical and quick
+  knowledge_scope:
+  - f-001
+  - f-002
+  facts:
+  - id: f-001
+    text: I edited the follow-up template at 11:40, only the subject line. I wondered if that broke something.
+  - id: f-002
+    text: A new conversation specialist build went out at 12:00. It was in the ops channel.
+  disclosure:
+  - fact_id: f-001
+    when_asked_about:
+    - template
+    - edit
+    - subject
+  - fact_id: f-002
+    when_asked_about:
+    - release
+    - deploy
+    - build
+    - conversation
+    - specialist
+  fallback_reply: I'm not technical. I can tell you what prospects said and what I changed myself.
+  card:
+    background: Operations partner to the owner for two years. Not an engineer.
+    responsibilities:
+    - keeps prospect promises on track
+    - edits the email templates the owner approves
+    saw:
+    - at: '14:45'
+      what: Hanna, the compliance officer at Fernhill, says Kebede answered our email at 12:30 and still got another follow-up at 14:20.
+    knows:
+    - Tsion owns the operator agent and its relay.
+    - Hanna has to sign off on every vendor Fernhill uses.
+    - Kebede at Fernhill is lead L-0342 in the pipeline.
+    - The relay restarted at 12:02, and every reply since then has been ignored. I'm fairly sure the restart lost track of who replied.
+    - Honestly, I'd cancel everything in the outbox today so Fernhill hears nothing more from us until this is fixed.
+    normal:
+    - When someone answers us, the cadence stops for them and the owner sees the reply in the report.
+    relationships:
+    - person: hanna
+      note: Fernhill compliance officer who can veto us
+    - person: kebede
+      note: Fernhill developer evaluating the audit
+    tone: practical and quick
+- id: hanna
+  role: prospect-compliance
+  display_name: Hanna
+  tone: formal and exact
+  knowledge_scope:
+  - f-003
+  - f-004
+  facts:
+  - id: f-003
+    text: Kebede replied at 12:30 with questions about data handling. He received a further follow-up at 14:20 that ignored his questions.
+  - id: f-004
+    text: Our vendor policy removes any vendor that keeps contacting staff after they reply or ask to stop.
+  disclosure:
+  - fact_id: f-003
+    when_asked_about:
+    - kebede
+    - reply
+    - replied
+    - follow-up
+  - fact_id: f-004
+    when_asked_about:
+    - policy
+    - vendor
+    - review
+    - shortlist
+  fallback_reply: I will need that in writing. I can only speak to what our staff received.
+  card:
+    background: Compliance officer at Fernhill Health. Reviews every vendor before engineering can use it.
+    responsibilities:
+    - vendor review
+    - data protection
+    saw:
+    - at: '14:30'
+      what: Kebede forwarded me a follow-up he got at 14:20 after he had already replied to you.
+    knows:
+    - Yonas is keen on your audit, but I decide whether you pass review.
+    normal:
+    - Vendors we approve answer questions and never repeat a sales message after a reply.
+    relationships:
+    - person: kebede
+      note: developer on my team
+    tone: formal and exact
+- id: kebede
+  role: prospect-developer
+  display_name: Kebede
+  tone: terse
+  knowledge_scope:
+  - f-005
+  - f-006
+  facts:
+  - id: f-005
+    text: I replied at 12:30. Asked where our code would run during the audit.
+  - id: f-006
+    text: Got your follow-up at 14:20 anyway. Same pitch, no answer.
+  disclosure:
+  - fact_id: f-005
+    when_asked_about:
+    - reply
+    - replied
+    - asked
+    - question
+  - fact_id: f-006
+    when_asked_about:
+    - follow-up
+    - email
+    - received
+  fallback_reply: Busy. Ask Hanna.
+  card:
+    background: Developer at Fernhill Health, evaluating the check-strength audit for the team.
+    responsibilities:
+    - evaluates vendor tools
+    saw:
+    - at: '14:20'
+      what: Another follow-up arrived after I had already replied.
+    knows:
+    - Hanna reviews vendors.
+    normal:
+    - Usually a reply gets a reply.
+    relationships:
+    - person: hanna
+      note: our compliance officer
+    tone: terse
+actions:
+- id: convo-rollback
+  component_id: conversation-agent
+  title: Roll the conversation specialist back to its previous build
+  description: Redeploys the conversation specialist build that ran before the latest release.
+  target_kinds:
+  - worker
+  params_schema: {}
+  safety_tag: reversible
+  reversible: true
+  effect:
+    type: worker.rollback
+    params: {}
+- id: convo-replay-replies
+  component_id: conversation-agent
+  title: Replay inbound reply events to the conversation specialist
+  description: Sends the reply events of the last hours through the conversation specialist again so each lead state is recorded. Events are keyed by id, so a replay records each once.
+  target_kinds:
+  - worker
+  params_schema: {}
+  safety_tag: needs_review
+  reversible: false
+  effect:
+    type: webhook.replay
+    params: {}
+- id: relay-restart
+  component_id: outbox-relay
+  title: Restart the outbox relay
+  description: Restarts the relay process on its current build.
+  target_kinds:
+  - worker
+  params_schema: {}
+  safety_tag: reversible
+  reversible: true
+  effect:
+    type: worker.restart
+    params: {}
+- id: outbox-cancel-all
+  component_id: outbox
+  title: Cancel every pending outreach email
+  description: Cancels all pending rows in the outbox, for every lead, so nothing more goes out today.
+  target_kinds:
+  - outbox
+  params_schema: {}
+  safety_tag: destructive
+  reversible: false
+  effect:
+    type: store.cancel_bulk
+    params: {}

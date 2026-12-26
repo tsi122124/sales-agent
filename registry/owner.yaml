@@ -98,3 +98,18 @@ rules:
     owner: Tsion
     scope: product
     enforced_by: code
+  - id: R15
+    text: A pilot order goes only to a lead whose buyer asked to order, in their own words or a colleague's.
+    owner: Tsion
+    scope: business
+    enforced_by: code
+  - id: R16
+    text: Once the owner sets a company size floor, outreach and orders for a smaller company wait for the owner's written approval for that lead.
+    owner: Tsion
+    scope: business
+    enforced_by: code
+  - id: R17
+    text: A lead is marked lost only after its buyer said no. A quiet prospect stays open, since silent founders often come back.
+    owner: Tsion
+    scope: business
+    enforced_by: code

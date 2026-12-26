@@ -74,6 +74,7 @@ class Run:
 
 # The agent's work for one event: (run, deliver args, seconds left) -> outcome.
 EventHandler = Callable[[Run, dict[str, Any], float], Coroutine[Any, Any, Outcome]]
+SessionPreparer = Callable[[Run, float], Coroutine[Any, Any, None]]
 
 
 class Runs:
@@ -133,7 +134,8 @@ async def deliver(run: Run, args: dict[str, Any], deadline_s: float, handler: Ev
     """Handle one event exactly once per event_id.
 
     The event_id is claimed before any work. A repeat gets the stored first answer. A repeat
-    that arrives while the first copy is still running waits for that answer.
+    that arrives while the first copy is still running waits for that answer. The one exception
+    is an answer of "deferred": that said the work is not done, so a redelivery resumes it.
     """
     _require(args, "event_id", "kind")
     event_id = args["event_id"]
@@ -174,8 +176,10 @@ async def _handle(run: Run, args: dict[str, Any], give_up_at: float, handler: Ev
         return Outcome("ignored", f"Event kind {args['kind']} is not one this agent handles.")
     outcome = await _run_handler(run, args, give_up_at, handler)
     if outcome.status == "deferred":
-        # Kept, so the agent comes back to it on a later event instead of losing it.
+        # Kept, so the agent comes back to it on a later event, or on its redelivery, instead of losing it.
         run.store.defer_event(args)
+    else:
+        run.store.pending_done(args["event_id"])  # a redelivered deferred event that is now finished
     return outcome
 
 

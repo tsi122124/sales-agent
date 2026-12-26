@@ -149,7 +149,18 @@ class Store:
                 )
                 return Claim("new")
             if row["state"] == DONE:
-                return Claim("done", json.loads(row["answer"]))
+                answer = json.loads(row["answer"])
+                if answer.get("status") != "deferred" or not self._take_pending(event_id):
+                    return Claim("done", answer)
+                # Sim Hours delivers a deferred event again, later in virtual time. Final Run attempt 2 met a
+                # 503 window on MW-12's order and answered the redelivery with the stored "deferred", so the
+                # order never went in. The work resumes from its checkpoint, and the outbox key, which holds
+                # the event id, keeps each write it already made from being made twice.
+                self._db.execute(
+                    "UPDATE events SET state = ?, claimed_by = ?, updated_at = ? WHERE event_id = ?",
+                    (IN_PROGRESS, PROCESS_ID, _now(), event_id),
+                )
+                return Claim("new")
             if row["claimed_by"] == PROCESS_ID:
                 return Claim("busy")
             # Left in progress by a crashed process: take it over. The outbox keeps its writes safe.
@@ -194,6 +205,15 @@ class Store:
                 "SELECT args FROM pending_events WHERE attempts < ? ORDER BY created_at", (max_attempts,)
             ).fetchall()
         return [json.loads(row["args"]) for row in rows]
+
+    def _take_pending(self, event_id: str) -> bool:
+        """Count one more try of a deferred event that is still kept. The caller holds the lock.
+        False when it is finished, closed as stale, or out of tries: then the stored answer stands."""
+        cursor = self._db.execute(
+            "UPDATE pending_events SET attempts = attempts + 1 WHERE event_id = ? AND attempts < ?",
+            (event_id, MAX_PENDING_ATTEMPTS),
+        )
+        return cursor.rowcount == 1
 
     def pending_done(self, event_id: str) -> None:
         with self._lock:

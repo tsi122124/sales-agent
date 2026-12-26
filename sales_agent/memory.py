@@ -205,12 +205,23 @@ def approved_amounts(state: dict[str, Any], registry_prices: list[float], produc
     return owner_prices | set(registry_prices)
 
 
-def set_prices(state: dict[str, Any], amounts: list[float], product: str | None, source: str, at: str | None) -> None:
+def set_prices(
+    state: dict[str, Any],
+    amounts: list[float],
+    product: str | None,
+    source: str,
+    at: str | None,
+    replacing: list[float] | None = None,
+) -> None:
     """Record owner-approved prices. New prices for a product supersede its old ones, so a
-    changed price takes effect on the very next send."""
+    changed price takes effect on the very next send. When the change names the prices it replaces,
+    only those are superseded: a new pilot price leaves the product's quarterly plan in force."""
     for old in state["owner"]["approved_prices"]:
-        if not old.get("superseded_by") and (product is None or old.get("product") in (product, None)):
-            old["superseded_by"] = source
+        if old.get("superseded_by") or (product is not None and old.get("product") not in (product, None)):
+            continue
+        if replacing and old.get("amount") not in replacing:
+            continue
+        old["superseded_by"] = source
     for amount in amounts:
         state["owner"]["approved_prices"].append({"amount": amount, "product": product, "source": source, "at": at})
 

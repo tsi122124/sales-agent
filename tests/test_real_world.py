@@ -143,7 +143,8 @@ async def test_code_reads_the_real_brief_pages_and_finds_every_evidence_id_and_p
     await open_run(runs)
     world = RealWorld()
     await deliver(runs, world, ScriptedModel({}), mail("p1-mail", "p1_cto", "p1", "Ready to book a call."))
-    assert world.names()[:4] == ["policy_list", "policy_read", "policy_read", "policy_read"]
+    # The view first, for the phase; then every brief page, before any agent acts.
+    assert world.names()[:5] == ["view", "policy_list", "policy_read", "policy_read", "policy_read"]
     state = state_of(runs)
     assert set(state["brief"]["evidence_ids"]) == REAL_EVIDENCE
     assert prices(state, "product-a") == {4000.0, 18000.0}

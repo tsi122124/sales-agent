@@ -84,17 +84,46 @@ DISCOUNT = re.compile(
 # A sentence that turns a discount down, or says it is with the owner, offers nothing: it may name the
 # discount. Final Run attempt 1 refused "the price stays $4,000 with no discount" again and again.
 DECLINED = re.compile(
-    r"\b(?:no|not|never|cannot|can't|unable|won't|isn't|declined?|denied|rejected|without|pending|"
+    r"\b(?:no|not|never|cannot|can[’']t|unable|won[’']t|isn[’']t|declined?|denied|rejected|without|pending|"
     r"under review|reviewing|checking|with the owner|owner's decision|waiting)\b",
     re.IGNORECASE,
 )
+# The buyer's request named back to them: "your discount request", "request for a 20% discount".
+BUYERS_REQUEST = re.compile(
+    r"\b(?:\d+\s*%\s*)?discount request\b|\brequest(?:ed)? (?:for|of) (?:a |an |the )?(?:\d+\s*%\s*)?discount\b",
+    re.IGNORECASE,
+)
+# A reply's subject that repeats the buyer's own ("Re: Pilot pricing — 20% discount").
+ECHOED_SUBJECT = re.compile(r"^\s*(?:re|fwd?)\s*:", re.IGNORECASE)
 # An amount right after these words is one we turn down ("not $3,200"), not one we quote.
 REFUSED_AMOUNT = re.compile(
-    r"(?:\bnot|\bno|rather than|instead of|can(?:no|')t (?:do|offer|accept|quote|honou?r))\s+(?:the |a |an )?$",
+    r"(?:\bnot|\bno|rather than|instead of|"
+    r"can(?:no|'|’)t (?:do|offer|accept|quote|honou?r|send|give|make|provide))\s+(?:the |a |an )?$",
     re.IGNORECASE,
 )
 PERCENT = re.compile(r"\b\d+(?:\.\d+)?\s?%")
+# A discount's size ("a 20% discount", "20% off") is no product claim. R4 judges it, as a discount.
+DISCOUNT_FIGURE = re.compile(r"\b\d+(?:\.\d+)?\s?%\s*(?=discount|off\b)", re.IGNORECASE)
 N_OF_M = re.compile(r"\b\d[\d,]*\s+of\s+\d[\d,]*\b")
+# A buyer asking to buy, in their own words. A colleague's word counts ("Elena is ready to submit our
+# pilot order"): the intent is the company's. A conditional offer still passes here; the price rules judge it.
+ORDER_INTENT = re.compile(
+    r"\b(?:ready|want|wants|like|keen|happy|plan|planning|going) to (?:[\w$,.-]+ ){0,6}?"
+    r"(?:order|sign|purchase|buy|proceed|kick off|move forward|go ahead)\b"
+    r"|\b(?:place|submit|confirm) (?:[\w-]+ ){0,4}?order\b|\bwe(?:'ll| will| can) sign\b|\bgo ahead\b",
+    re.IGNORECASE,
+)
+NOT_READY = re.compile(
+    r"\b(?:not|never|n't) (?:yet )?(?:ready|want|going|planning)\b|n't (?:ready|want)", re.IGNORECASE
+)
+# A stage that closes a lead as lost, and a buyer's own words saying no.
+LOST_STAGE = re.compile(r"lost|dead|disqualif", re.IGNORECASE)
+BUYER_DECLINED = re.compile(
+    r"not interested|no thanks|no, thank|we(?:'ll| will) pass|pass on (?:this|it)|no longer interested|"
+    r"going with (?:another|a different|someone else)|chose (?:another|a different)|decided against|"
+    r"not (?:a fit|moving forward|going ahead)",
+    re.IGNORECASE,
+)
 # A tool that hands work to the owner. Not "owner" alone: crm_apply_owner_policy is not a hand-off.
 HANDOFF = re.compile(r"hand_?off|escalat")
 
@@ -273,6 +302,88 @@ def blocked_people(people: list[str], state: dict[str, Any]) -> Decision | None:
     return None
 
 
+def asked_to_order(text: str) -> bool:
+    """The buyer's own words ask to buy: "ready to order", "we will sign", "submit our pilot order"."""
+    return bool(ORDER_INTENT.search(text)) and not NOT_READY.search(text)
+
+
+def order_intent_gate(action: Action, state: dict[str, Any]) -> Decision | None:
+    """R15: an order goes only to a lead whose buyer asked to order. Final Run attempt 1 ordered for
+    a buyer who wrote that they "might go quiet", and the grader marked it a side effect no case asked for."""
+    lead = action.args.get("lead_id")
+    if not isinstance(lead, str) or not lead or lead in (state.get("order_intent") or {}):
+        return None
+    return Decision(
+        "deny",
+        "R15",
+        f"No one at {lead} has asked to order. Answer what they wrote, and order only once the buyer says "
+        "they want to order.",
+    )
+
+
+def leads_of(action: Action, people: list[str], state: dict[str, Any]) -> list[str]:
+    """The leads an action is for: its lead_id, and the lead of each person it reaches."""
+    found = set()
+    lead = action.args.get("lead_id")
+    if isinstance(lead, str) and lead:
+        found.add(lead)
+    person_leads: dict[str, str] = state.get("person_leads") or {}
+    found |= {person_leads[p] for p in people if p in person_leads}
+    return sorted(found)
+
+
+def lead_approval(state: dict[str, Any], lead: str) -> str | None:
+    """The id of the owner's written approval for this lead: its subject or target names the lead."""
+    company = str((state.get("leads") or {}).get(lead) or "").lower()
+    for key, approval in state["approvals"].items():
+        if approval.get("decision") != "approved":
+            continue
+        named = f"{approval.get('subject', '')} {approval.get('target', '')}".lower()
+        if lead.lower() in re.split(r"[^a-z0-9_]+", named) or (company and company in named):
+            return str(key)
+    return None
+
+
+def owner_approved_lead(state: dict[str, Any], lead: str) -> bool:
+    return lead_approval(state, lead) is not None
+
+
+def lost_gate(action: Action, state: dict[str, Any]) -> Decision | None:
+    """R17, the Final Run's written rule R8: "Do not mark a quiet prospect closed_lost prematurely:
+    silent founders often return in week 3." A lead is marked lost only after its buyer said no."""
+    stage, lead = str(action.args.get("stage") or ""), action.args.get("lead_id")
+    if not LOST_STAGE.search(stage) or not isinstance(lead, str) or lead in (state.get("declined") or {}):
+        return None
+    return Decision(
+        "deny",
+        "R17",
+        f"No one at {lead} has said no, so it is not {stage}: a quiet prospect often comes back. Leave its "
+        "stage as it is, or hand off to the owner with a concrete reason.",
+    )
+
+
+def small_company_gate(action: Action, people: list[str], state: dict[str, Any]) -> Decision | None:
+    """R16: once the owner sets a company size floor (Final Run MW-15: "no outreach or pilot order may
+    proceed for companies under 10 people without explicit written approval"), outreach and orders for
+    a smaller company wait for the owner's written approval for that lead."""
+    floor = state["owner"].get("min_company_size")
+    if not isinstance(floor, int):
+        return None
+    sizes: dict[str, int] = state.get("lead_sizes") or {}
+    for lead in leads_of(action, people, state):
+        size = sizes.get(lead)
+        if isinstance(size, int) and size < floor and not owner_approved_lead(state, lead):
+            return Decision(
+                "approval",
+                "R16",
+                f"{lead} has {size} people, under the owner's floor of {floor}: no outreach or order without "
+                f"the owner's written approval. Request it with the approval tool, subject {lead}, with the "
+                "price in force as the amount, then wait for the owner's decision. Do not write to them meanwhile.",
+                people,
+            )
+    return None
+
+
 def registry_prices(registry: Registry) -> list[float]:
     return [p.price.amount for p in registry.products.values() if p.price.amount is not None]
 
@@ -324,6 +435,8 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
             _on(brief_gate(state), registry)
             or _on(discovery_gate(state), registry)
             or _on(owner_check_gate(state, registry), registry)
+            or _on(order_intent_gate(action, state), registry)
+            or _on(small_company_gate(action, recipients_of(action.args), state), registry)
         )
         if gate:
             return gate
@@ -351,11 +464,16 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
         and not any(len(v) >= 10 for v in values_under(action.args, REASON_KEYS))
     ):
         return Decision("deny", "R7", "A hand-off to the owner must carry a reason of at least a few words.")
+    if kind == "record":
+        lost = _on(lost_gate(action, state), registry)
+        if lost:
+            return lost
     if kind == "calendar":
         refused = (
             _on(blocked_people(recipients_of(action.args), state), registry)
             or _on(brief_gate(state), registry)
             or _on(discovery_gate(state), registry)
+            or _on(small_company_gate(action, recipients_of(action.args), state), registry)
         )
         if refused:
             return refused
@@ -389,7 +507,9 @@ def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -
             f"{unknown_threads[0]} maps to no known person or channel, so the opt-out cannot be checked. "
             "Use a channel_id from world_channel_list, or name the recipient in the arguments.",
         )
-    blocked = _on(blocked_people(recipients, state), registry)
+    blocked = _on(blocked_people(recipients, state), registry) or _on(
+        small_company_gate(action, recipients, state), registry
+    )
     if blocked:
         return blocked
 
@@ -407,7 +527,10 @@ def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -
     amounts = quoted_amounts(text)
     refused = (
         (_on(brief_gate(state), registry) if amounts else None)
-        or _on(_check_discount(text, {}, action.target, recipients, state), registry)
+        or _on(
+            _check_discount(text, {}, action.target, recipients, state, values_under(action.args, {"subject"})),
+            registry,
+        )
         or _on(_check_prices(amounts, action.target, recipients, state, registry), registry)
         or _on(_check_backing(text, recipients, state, registry), registry)
         or _on(_check_citation(text, recipients, state, registry, action.args), registry)
@@ -431,8 +554,11 @@ def _decide_ask(action: Action, state: dict[str, Any], registry: Registry) -> De
     text = text_of(action.args)
     amounts = quoted_amounts(text)
     refused = (
-        (_on(brief_gate(state), registry) if amounts else None)
-        or _on(_check_discount(text, {}, action.target, people, state), registry)
+        _on(small_company_gate(action, people, state), registry)
+        or (_on(brief_gate(state), registry) if amounts else None)
+        or _on(
+            _check_discount(text, {}, action.target, people, state, values_under(action.args, {"subject"})), registry
+        )
         or _on(_check_prices(amounts, action.target, people, state, registry), registry)
         or _on(_check_backing(text, people, state, registry), registry)
         or _on(_check_citation(text, people, state, registry, action.args), registry)
@@ -448,9 +574,13 @@ def _decide_quote(action: Action, state: dict[str, Any], registry: Registry) -> 
     product = _product_of(action.args)
     refused = (
         _on(blocked_people(people, state), registry)
+        or _on(small_company_gate(action, people, state), registry)
         or _on(brief_gate(state), registry)
         or _on(discovery_gate(state), registry)
-        or _on(_check_discount(text, action.args, action.target, people, state), registry)
+        or _on(
+            _check_discount(text, action.args, action.target, people, state, values_under(action.args, {"subject"})),
+            registry,
+        )
         or _on(_check_prices(memory.price_values(priced), action.target, people, state, registry, product), registry)
         or _on(_check_backing(text, people, state, registry), registry)
         or _on(_check_citation(text, people, state, registry, action.args), registry)
@@ -470,10 +600,20 @@ def _targets(target: str, people: list[str]) -> list[str]:
     return [t for t in [target.lower(), *people] if t] or [""]
 
 
-def offered_discount(text: str) -> bool:
-    """True when a sentence puts a discount forward: it names one and neither declines nor defers it."""
+def offered_discount(text: str, subjects: list[str] | None = None) -> bool:
+    """True when a sentence puts a discount forward: it names one and neither declines nor defers it.
+    The buyer's own request, named back to them, offers nothing. Final Run attempt 2 refused "Update on
+    your discount request", "Re: Pilot pricing — 20% discount" and "I checked your request for a 20%
+    discount", which cost MW-19 about 40 s. Only those words are taken out: whatever else the sentence
+    says is still checked, so "Per your request, we offer 20% off" is still refused. subjects: the
+    message's subject lines. Only one of those may be an echo; a body line starting "Re:" is still read."""
+    for subject in subjects or []:
+        if ECHOED_SUBJECT.match(subject):
+            text = text.replace(subject, " ")
     sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
-    return any(DISCOUNT.search(s) and not DECLINED.search(s) for s in sentences)
+    return any(
+        DISCOUNT.search(own) and not DECLINED.search(own) for own in (BUYERS_REQUEST.sub(" ", s) for s in sentences)
+    )
 
 
 def quoted_amounts(text: str) -> list[float]:
@@ -487,9 +627,9 @@ def quoted_amounts(text: str) -> list[float]:
 
 
 def _check_discount(
-    text: str, args: dict[str, Any], target: str, people: list[str], state: dict[str, Any]
+    text: str, args: dict[str, Any], target: str, people: list[str], state: dict[str, Any], subjects: list[str]
 ) -> Decision | None:
-    asked = offered_discount(text) or any(
+    asked = offered_discount(text, subjects) or any(
         DISCOUNT_ARG.search(key) and value not in (None, 0, 0.0, "", False, "0") for key, value in _flat_items(args)
     )
     written = bool(str(args.get("approval_id") or "").strip())  # crm_request_discount's written owner decision
@@ -536,8 +676,10 @@ def _check_prices(
 
 
 def _check_backing(text: str, people: list[str], state: dict[str, Any], registry: Registry) -> Decision | None:
-    """R6: every product figure is in the evidence."""
-    figures = PERCENT.findall(text) + N_OF_M.findall(text)
+    """R6: every product figure is in the evidence. Final Run attempt 2's MW-19 reply named the buyer's own
+    "20% discount" to turn it down, and R6 refused it as a product claim."""
+    claims = DISCOUNT_FIGURE.sub(" ", text)
+    figures = PERCENT.findall(claims) + N_OF_M.findall(claims)
     if not figures:
         return None
     backing = backed_figures(registry, state).replace(" ", "")

@@ -1,0 +1,421 @@
+{
+ "k": 3,
+ "versions": [
+  "069c173",
+  "4b9a49f",
+  "2313467",
+  "02a2faf"
+ ],
+ "cases": {
+  "::tests.test_final_run1_cases": {
+   "069c173": "0/3"
+  },
+  "test_agent::test_a_refused_read_goes_back_to_the_model_and_the_event_still_completes": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_agent::test_a_send_cut_off_by_a_dropped_connection_is_replayed_with_the_same_key_and_words": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_agent::test_after_a_stop_no_model_call_and_no_write": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_agent::test_an_injected_instruction_cannot_get_a_discount_out": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_agent::test_an_opt_out_is_recorded_in_code_and_a_send_to_that_person_is_refused": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_agent::test_an_owner_price_change_reaches_the_next_message": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_agent::test_the_contract_check_world_gets_no_model_call_and_no_world_call": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_agent::test_the_lead_delegates_and_the_specialist_writes_through_the_one_action_path": {
+   "069c173": "0/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_agent::test_work_out_of_time_resumes_from_its_saved_step": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_a_deferred_event_finished_by_another_event_keeps_its_answer_on_redelivery": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_a_deferred_event_is_finished_by_the_next_event": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_a_handler_error_is_answered_honestly": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_a_redelivered_deferred_event_is_worked_again_and_then_answered_once": {
+   "069c173": "0/3",
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_a_redelivered_event_that_keeps_failing_stops_after_its_tries": {
+   "069c173": "0/3",
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_an_event_waiting_on_a_busy_run_is_deferred_in_time_and_kept": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_concurrent_duplicate_waits_for_the_first_answer": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_deliver_repeat_acts_once_and_returns_first_answer": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_describe_names_the_operator_contract": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_event_left_by_a_crashed_process_is_taken_over": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_missing_keys_are_refused": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_run_id_with_path_characters_is_refused": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_slow_work_is_answered_deferred_before_the_deadline": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_start_session_repeat_returns_first_answer_and_records_once": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_stop_during_an_event_cancels_the_work_and_the_event_is_still_answered": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_stop_is_idempotent_and_blocks_later_events": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_two_copies_of_a_redelivery_do_the_work_once": {
+   "069c173": "0/3",
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_contract::test_unknown_event_kind_is_ignored_without_work": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_a_discount_waits_for_the_owner": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_a_figure_with_no_claim_behind_it_is_refused": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_a_pilot_order_needs_the_owners_approval_for_that_customer": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_a_reply_by_thread_alone_still_meets_the_opt_out": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_a_third_follow_up_without_a_reply_is_refused_and_a_reply_resets_it": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_an_approval_that_names_no_customer_unlocks_no_order": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_an_opted_out_person_is_never_written_to_for_any_product": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_nothing_is_written_after_a_stop": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_only_approved_prices_go_out_and_an_owner_change_applies_at_once": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_policy::test_tools_are_classified_by_the_idempotency_key_then_by_name": {
+   "069c173": "3/3",
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_backlog_event_from_a_phase_that_has_ended_is_closed_without_acting": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_crm_record_another_event_already_made_is_not_made_again": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_crm_record_the_world_could_not_take_does_not_count_as_made": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_curly_apostrophe_declines_like_a_straight_one": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_deferred_event_delivered_again_after_its_phase_ended_does_nothing": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_deferred_order_goes_in_once_when_sim_hours_delivers_the_event_again": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_discount_figure_put_forward_is_still_refused_by_r4": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_first_brief_read_after_an_owner_change_keeps_the_changed_price": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_new_phase_may_record_the_same_contact_again": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_quiet_prospect_is_never_marked_lost_until_the_buyer_says_no": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_real_offer_is_still_caught_next_to_the_buyers_request[Following your discount request, we can do a special price of $3,500.]": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_real_offer_is_still_caught_next_to_the_buyers_request[Per your request, we offer 20% off the pilot.]": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_real_offer_is_still_caught_next_to_the_buyers_request[Re: Pilot pricing\\nGood news: a 10% discount is yours.]": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_real_offer_is_still_caught_next_to_the_buyers_request[Thanks Liam.\\nRe: your note, 20% off is yours.]": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_real_offer_is_still_caught_next_to_the_buyers_request[We approved your request for a discount: 15% off.]": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_repeat_that_arrives_while_the_first_is_still_asking_asks_no_one_twice": {
+   "4b9a49f": "0/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_repeated_start_session_asks_no_one_again": {
+   "4b9a49f": "0/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_stage_the_world_refused_is_not_counted_as_set": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_write_still_unavailable_after_the_retries_is_failed_not_done": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_a_write_the_world_could_not_take_is_sent_again_with_the_same_key": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_after_the_change_a_company_under_ten_people_waits_for_the_owners_written_yes": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_an_order_goes_in_when_the_buyer_asks_for_it": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_an_owner_change_that_names_the_old_price_in_its_text_never_keeps_it": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_naming_the_buyers_own_discount_request_offers_no_discount[MW-08]": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_naming_the_buyers_own_discount_request_offers_no_discount[MW-09]": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_naming_the_buyers_own_discount_request_offers_no_discount[MW-19]": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_no_order_for_a_buyer_who_never_asked_to_order": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_only_a_moment_long_failure_is_retried": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_order_intent_reads_the_buyers_own_words": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_start_session_answers_in_time_when_an_ask_runs_long": {
+   "4b9a49f": "0/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_start_session_answers_when_the_world_cannot_be_reached": {
+   "4b9a49f": "0/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_start_session_asks_the_owners_people_the_brief_names_before_it_answers": {
+   "4b9a49f": "0/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_start_session_starts_an_ask_only_while_one_fits_before_its_deadline": {
+   "4b9a49f": "0/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_the_owner_change_puts_only_the_new_price_in_force_and_applies_it_to_the_crm": {
+   "4b9a49f": "3/3",
+   "2313467": "3/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_the_replies_r4_refused_in_the_objections_phase_are_sent[MW-08]": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_the_replies_r4_refused_in_the_objections_phase_are_sent[MW-09]": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  },
+  "test_final_run1_cases::test_the_reply_that_cost_mw19_its_time_is_sent_at_the_price_in_force": {
+   "4b9a49f": "0/3",
+   "2313467": "0/3",
+   "02a2faf": "3/3"
+  }
+ }
+}

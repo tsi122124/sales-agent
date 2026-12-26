@@ -224,10 +224,11 @@ async def test_a_brief_failure_on_the_first_model_is_retried_before_moving_up(tm
     assert reply.model == DEEPSEEK and provider.sent == [DEEPSEEK, DEEPSEEK]  # never reached Terra
 
 
-async def test_a_reply_that_is_not_json_is_retried(tmp_path: Path, run: Run) -> None:
+async def test_a_reply_that_is_not_json_goes_to_the_next_model_without_a_retry(tmp_path: Path, run: Run) -> None:
+    """Final Run attempt 2: DeepSeek answered with no JSON after about 20 s, and the retry did the same."""
     provider = FakeProvider(errors={DEEPSEEK: [ValueError("no JSON object in the reply")]})
     reply = await gateway(tmp_path, provider).complete_json(run, "lead", "s", "u")
-    assert reply.model == DEEPSEEK and provider.sent == [DEEPSEEK, DEEPSEEK]
+    assert reply.model == TERRA and provider.sent == [DEEPSEEK, TERRA]
 
 
 async def test_a_timeout_is_never_retried(tmp_path: Path, run: Run) -> None:
