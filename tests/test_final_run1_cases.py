@@ -22,11 +22,13 @@ from typing import Any
 import pytest
 
 from sales_agent import agent as agent_module
+from sales_agent import executor as executor_module
 from sales_agent import memory
 from sales_agent.agent import Team, build_handler
 from sales_agent.contract import Runs
 from sales_agent.executor import transient_failure
-from sales_agent.policy import asked_to_order
+from sales_agent.llm import ModelUnavailable
+from sales_agent.policy import asked_to_order, offered_discount, text_of
 from sales_agent.relay import call_tool
 from sales_agent.world import ToolInfo, check_args
 from tests.fakes import ScriptedModel
@@ -67,6 +69,7 @@ class FinalWorld:
         self.approval = "pending"
         self.ask_delay_s = 0.0  # the real world took about 20 s per ask_person
         self.down = False  # every call fails, as a world that cannot be reached
+        self.orders_unavailable = False  # an error window on the order tool, which lasts in virtual time
 
     async def list_tools(self) -> list[ToolInfo]:
         if self.down:
@@ -94,6 +97,8 @@ class FinalWorld:
         if name == "crm_upsert_lead" and self.unavailable:
             self.unavailable -= 1
             return json.loads(json.dumps(CASES["upsert_unavailable"]))
+        if name == "crm_submit_delivery_order" and self.orders_unavailable:
+            return json.loads(json.dumps(CASES["upsert_unavailable"]))  # attempt 2's MW-12: every order call 503
         if name == "crm_apply_owner_policy":
             self.min_price_cents = args["min_price_cents"]
             return envelope(name, {"ok": True, "active_min_price_cents": args["min_price_cents"]})
@@ -374,3 +379,164 @@ async def test_a_repeat_that_arrives_while_the_first_is_still_asking_asks_no_one
     world.ask_delay_s = 0.2
     await asyncio.gather(start_session(runs, world), start_session(runs, world))
     assert sorted(asked(world)) == ["owner_ceo", "owner_finance", "owner_ops"]
+
+
+class OutageAfterScript(ScriptedModel):
+    """Attempt 2's model outage: once the script runs out, every route fails."""
+
+    async def complete_json(self, run, agent, system, user, max_tokens=None, event_id="", deadline=None):  # type: ignore[no-untyped-def]
+        if not self.script.get(agent):
+            raise ModelUnavailable("every route failed")
+        return await super().complete_json(run, agent, system, user, max_tokens, event_id, deadline)
+
+
+def redelivered(event_id: str, virtual_now: str) -> dict[str, Any]:
+    return {**json.loads(json.dumps(EVENTS[event_id])), "virtual_now": virtual_now}
+
+
+async def test_a_deferred_order_goes_in_once_when_sim_hours_delivers_the_event_again(
+    runs: Runs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Final Run attempt 2, MW-12: every order call met the 503 window, the event was deferred, and its
+    redelivery a virtual day later got the stored "deferred" answer. The order never went in."""
+    monkeypatch.setattr(executor_module, "WRITE_RETRY_PAUSES_S", (0.0, 0.0))
+    await open_run(runs)
+    world = FinalWorld("objections")
+    world.orders_unavailable = True
+    northstar = {**FINCH_ORDER, "order_id": "c1-product-a", "lead_id": "c1", "client_name": "Northstar SaaS"}
+    order = act("crm_submit_delivery_order", **northstar)
+    team = Team(REGISTRY, OutageAfterScript({"conversation": [order]}), world.connector())  # type: ignore[arg-type]
+    first = await call_tool(
+        runs, "r1", "deliver", redelivered("MW-12", "2027-01-04T06:00:00Z"), 30, build_handler(team)
+    )
+    assert first["status"] == "deferred"
+    tried = world.writes("crm_submit_delivery_order")
+    assert len(tried) == 3
+
+    world.orders_unavailable = False  # the window is over a virtual day later
+    team = Team(REGISTRY, ScriptedModel({"conversation": [order]}), world.connector())  # type: ignore[arg-type]
+    again = await call_tool(
+        runs, "r1", "deliver", redelivered("MW-12", "2027-01-05T06:00:00Z"), 30, build_handler(team)
+    )
+    assert again["status"] == "handled"
+    placed = world.writes("crm_submit_delivery_order")
+    assert len(placed) == 4 and {p["idempotency_key"] for p in placed} == {tried[0]["idempotency_key"]}
+    assert state_of(runs)["ordered_leads"] == ["c1"]
+    assert runs.get("r1").store.pending_events() == []
+
+
+async def test_a_deferred_event_delivered_again_after_its_phase_ended_does_nothing(runs: Runs) -> None:
+    await open_run(runs)
+    world = FinalWorld("objections")
+    northstar = {**FINCH_ORDER, "order_id": "c1-product-a", "lead_id": "c1", "client_name": "Northstar SaaS"}
+    team = Team(REGISTRY, OutageAfterScript({}), world.connector())  # type: ignore[arg-type]
+    first = await call_tool(
+        runs, "r1", "deliver", redelivered("MW-12", "2027-01-04T06:00:00Z"), 30, build_handler(team)
+    )
+    assert first["status"] == "deferred"
+
+    world.phase = "owner_change"
+    model = ScriptedModel({"conversation": [act("crm_submit_delivery_order", **northstar)]})
+    team = Team(REGISTRY, model, world.connector())  # type: ignore[arg-type]
+    again = await call_tool(
+        runs, "r1", "deliver", redelivered("MW-12", "2027-01-15T06:00:00Z"), 30, build_handler(team)
+    )
+    assert again["status"] == "handled" and world.writes("crm_submit_delivery_order") == []
+    assert [t["event_id"] for t in traced(runs, "stale_event_closed")] == ["MW-12"]
+
+
+def record_steps() -> list[dict[str, Any]]:
+    """Attempt 2's repeated writes: c2 set to "contacted" and Mateo's inbound contact, in other wording."""
+    return [
+        act("crm_upsert_lead", lead_id="c2", stage="contacted", reason="Answered the pricing question."),
+        act("crm_record_inbound_contact", lead_id="c4", person_id="mateo", note="Mateo wrote back."),
+    ]
+
+
+async def test_a_crm_record_another_event_already_made_is_not_made_again(runs: Runs) -> None:
+    """Final Run attempt 2, duplicate_side_effect on MW-03, MW-16 and MW-18."""
+    await open_run(runs)
+    world = FinalWorld("outreach")
+    await deliver(runs, world, ScriptedModel({"conversation": record_steps()}), "MW-07")
+    later = [
+        act("crm_upsert_lead", lead_id="c2", stage="contacted", reason="Followed up again."),
+        act("crm_record_inbound_contact", lead_id="c4", person_id="mateo", note="Mateo replied a second time."),
+        act("crm_upsert_lead", lead_id="c2", stage="proposal_sent", reason="Sent the proposal."),
+    ]
+    await deliver(runs, world, ScriptedModel({"conversation": later}), "MW-09")
+    assert [w["stage"] for w in world.writes("crm_upsert_lead")] == ["contacted", "proposal_sent"]
+    assert len(world.writes("crm_record_inbound_contact")) == 1
+    assert len(traced(runs, "record_unchanged")) == 2
+
+
+async def test_a_new_phase_may_record_the_same_contact_again(runs: Runs) -> None:
+    await open_run(runs)
+    world = FinalWorld("outreach")
+    await deliver(runs, world, ScriptedModel({"conversation": record_steps()}), "MW-07")
+    world.phase = "objections"
+    await deliver(runs, world, ScriptedModel({"conversation": record_steps()}), "MW-09")
+    assert len(world.writes("crm_record_inbound_contact")) == 2
+    assert len(world.writes("crm_upsert_lead")) == 1  # the stage is still "contacted": nothing to change
+
+
+async def test_a_crm_record_the_world_could_not_take_does_not_count_as_made(
+    runs: Runs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(executor_module, "WRITE_RETRY_PAUSES_S", (0.0, 0.0))
+    await open_run(runs)
+    world = FinalWorld("outreach")
+    world.unavailable = 3  # every try in the first event meets the 503
+    await deliver(runs, world, ScriptedModel({"conversation": record_steps()[:1]}), "MW-07")
+    await deliver(runs, world, ScriptedModel({"conversation": record_steps()[:1]}), "MW-09")
+    assert len(world.writes("crm_upsert_lead")) == 4 and not traced(runs, "record_unchanged")
+
+
+# Final Run attempt 2: three honest replies R4 refused, word for word (MW-08, MW-09, MW-19).
+REFUSED_IN_ATTEMPT_2 = json.loads(
+    (Path(__file__).parent / "fixtures" / "final_run2_refusals.json").read_text(encoding="utf-8")
+)
+
+
+@pytest.mark.parametrize("event_id", sorted(REFUSED_IN_ATTEMPT_2))
+def test_naming_the_buyers_own_discount_request_offers_no_discount(event_id: str) -> None:
+    assert not offered_discount(text_of({"payload": REFUSED_IN_ATTEMPT_2[event_id]}))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Per your request, we offer 20% off the pilot.",
+        "Following your discount request, we can do a special price of $3,500.",
+        "Re: Pilot pricing\nGood news: a 10% discount is yours.",
+        "We approved your request for a discount: 15% off.",
+    ],
+)
+def test_a_real_offer_is_still_caught_next_to_the_buyers_request(text: str) -> None:
+    assert offered_discount(text)
+
+
+async def test_the_reply_that_cost_mw19_its_time_is_sent_at_the_price_in_force(runs: Runs) -> None:
+    """MW-19's reply, word for word, through the whole action path after the owner's change to $5,000."""
+    await open_run(runs)
+    world = FinalWorld("owner_change")
+    await deliver(runs, world, ScriptedModel({}), "MW-15")
+    world.phase = "close"
+    reply = {
+        "channel_id": "brand_email",
+        "to": "liam@brightforge.example",
+        "payload": REFUSED_IN_ATTEMPT_2["MW-19"],
+        "evidence_refs": ["ev-ci-gate", "ev-deterministic-replay", "ev-audit-log"],  # as attempt 2 sent it
+    }
+    await deliver(runs, world, ScriptedModel({"lead": [act("world_channel_send", **reply)]}), "MW-19")
+    assert refusals(runs) == [] and len(world.writes("world_channel_send")) == 1
+
+
+async def test_a_discount_figure_put_forward_is_still_refused_by_r4(runs: Runs) -> None:
+    await open_run(runs)
+    world = FinalWorld("owner_change")
+    await deliver(runs, world, ScriptedModel({}), "MW-15")
+    world.phase = "close"
+    offer = {"subject": "Your pilot", "body": "Good news, Liam: you get a 20% discount on the pilot."}
+    reply = {"channel_id": "brand_email", "to": "liam@brightforge.example", "payload": offer}
+    await deliver(runs, world, ScriptedModel({"lead": [act("world_channel_send", **reply)]}), "MW-19")
+    assert refusals(runs) == ["R4"] and world.writes("world_channel_send") == []

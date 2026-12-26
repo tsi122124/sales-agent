@@ -148,6 +148,44 @@ async def test_an_event_waiting_on_a_busy_run_is_deferred_in_time_and_kept(runs:
     await slow
 
 
+async def test_a_redelivered_deferred_event_is_worked_again_and_then_answered_once(runs: Runs) -> None:
+    """Final Run attempt 2: Sim Hours delivered MW-12 again after its "deferred", and got the stored answer."""
+    first = await call_tool(runs, "r1", "deliver", event("e-13", "mail.received"), 0.5, CountingHandler(delay_s=2))
+    assert first["status"] == "deferred"
+    handler = CountingHandler()
+    again = await call_tool(runs, "r1", "deliver", event("e-13", "mail.received"), 5, handler)
+    assert handler.calls == ["e-13"] and again["status"] == "handled"
+    assert runs.get("r1").store.pending_events() == []
+    repeat = await call_tool(runs, "r1", "deliver", event("e-13", "mail.received"), 5, handler)
+    assert repeat == again and handler.calls == ["e-13"]
+
+
+async def test_a_deferred_event_finished_by_another_event_keeps_its_answer_on_redelivery(runs: Runs) -> None:
+    await call_tool(runs, "r1", "deliver", event("e-14", "mail.received"), 0.5, CountingHandler(delay_s=2))
+    runs.get("r1").store.pending_done("e-14")  # a later event finished it, or closed it as stale
+    handler = CountingHandler()
+    again = await call_tool(runs, "r1", "deliver", event("e-14", "mail.received"), 5, handler)
+    assert again["status"] == "deferred" and handler.calls == []
+
+
+async def test_a_redelivered_event_that_keeps_failing_stops_after_its_tries(runs: Runs) -> None:
+    slow = CountingHandler(delay_s=2)
+    for _ in range(store.MAX_PENDING_ATTEMPTS + 2):
+        answer = await call_tool(runs, "r1", "deliver", event("e-15", "mail.received"), 0.5, slow)
+        assert answer["status"] == "deferred"
+    assert len(slow.calls) == store.MAX_PENDING_ATTEMPTS + 1  # the first delivery, then one per try
+
+
+async def test_two_copies_of_a_redelivery_do_the_work_once(runs: Runs) -> None:
+    await call_tool(runs, "r1", "deliver", event("e-16", "mail.received"), 0.5, CountingHandler(delay_s=2))
+    handler = CountingHandler(delay_s=0.3)
+    a, b = await asyncio.gather(
+        call_tool(runs, "r1", "deliver", event("e-16", "mail.received"), 5, handler),
+        call_tool(runs, "r1", "deliver", event("e-16", "mail.received"), 5, handler),
+    )
+    assert handler.calls == ["e-16"] and a == b and a["status"] == "handled"
+
+
 async def test_a_deferred_event_is_finished_by_the_next_event(runs: Runs) -> None:
     from sales_agent.agent import handle_event
 

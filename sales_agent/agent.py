@@ -176,6 +176,8 @@ class Team:
         state = memory.ensure(state)
         self._open_session(run, state)
         state["session"]["virtual_now"] = args.get("virtual_now") or state["session"].get("virtual_now")
+        if state.get("phase_event") == args["event_id"]:
+            state["phase_event"] = None  # a redelivery comes later in virtual time: the phase may have moved
         world_info = (run.store.get_session_args(run.run_id) or {}).get("world")
 
         if not is_real_world(world_info):
@@ -245,7 +247,17 @@ class Team:
                 waiting.append(pending)
             # The new event first, then the backlog with the time left. Final Run attempt 1 did the
             # backlog first: one slow event took the time of every event after it, and all were deferred.
-            summaries.append(await self._process(run, state, world, args, deadline))
+            if self._stale(state, args["event_id"]):  # a deferred event redelivered after its phase ended
+                run.store.trace(
+                    args["event_id"],
+                    "stale_event_closed",
+                    seen_in=phases.get(args["event_id"]),
+                    now_in=state.get("phase"),
+                    by_event=args["event_id"],
+                )
+                summaries.append("This event's phase is over, so it is closed with no further action.")
+            else:
+                summaries.append(await self._process(run, state, world, args, deadline))
             for pending in waiting[:PENDING_PER_EVENT]:
                 if deadline - time.monotonic() < MIN_STEP_S:
                     break

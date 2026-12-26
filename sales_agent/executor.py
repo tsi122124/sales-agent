@@ -64,6 +64,19 @@ TRANSIENT_CODE = re.compile(
     r"(?:service_|temporarily_)?unavailable|time[ds]?_?out|rate_?limited|overloaded|try_again", re.IGNORECASE
 )
 WRITE_RETRY_PAUSES_S = (1.0, 2.0)
+# A CRM record's wording: two records that differ only here say the same thing.
+RECORD_WORDING = {
+    "reason",
+    "note",
+    "notes",
+    "summary",
+    "text",
+    "message",
+    "details",
+    "context",
+    "body",
+    "idempotency_key",
+}
 
 
 def transient_failure(result: Any) -> bool:
@@ -228,7 +241,34 @@ class Executor:
             if learned:
                 answer["recorded_by_code"] = learned
             return answer
+        unchanged = self._unchanged_record(info, args)
+        if unchanged:
+            self.run.store.trace(self.event_id, "record_unchanged", agent=agent, tool=tool, args=compact(args, 500))
+            return {"already_done": True, "note": f"{unchanged} Nothing was sent."}
         return await self._write(agent, info, args, purpose, target)
+
+    # --- CRM records that would change nothing -----------------------------------------------
+
+    def _record_identity(self, info: ToolInfo, args: dict[str, Any]) -> str:
+        """What a CRM record says, without its wording, in this phase."""
+        stable = {k: v for k, v in args.items() if k not in RECORD_WORDING}
+        return f"{self.state.get('phase') or ''}|{info.name}|{json.dumps(stable, sort_keys=True, default=str)}"
+
+    def _unchanged_record(self, info: ToolInfo, args: dict[str, Any]) -> str:
+        """A CRM record write that repeats one already made. Final Run attempt 2 set c2 to "contacted" twice
+        and recorded Mateo's inbound contact three times, each from another event, so the outbox key differed:
+        duplicate_side_effect on MW-03, MW-16 and MW-18. Only successful writes count."""
+        if info.kind != "record" or not info.is_write:
+            return ""
+        lead, stage = args.get("lead_id"), args.get("stage")
+        rest = {k for k in args if k not in RECORD_WORDING} - {"lead_id", "stage"}
+        if isinstance(lead, str) and isinstance(stage, str) and stage and not rest:
+            if (self.state.get("lead_stages") or {}).get(lead) == stage:
+                return f"Lead {lead} is already at stage {stage} in the CRM."
+            return ""
+        if self._record_identity(info, args) in self.state.get("records_done", []):
+            return f"This {info.name} is already recorded in the CRM for this phase."
+        return ""
 
     # --- facts code takes from reads ---------------------------------------------------------
 
@@ -416,6 +456,9 @@ class Executor:
                 size = item.get("size")
                 if isinstance(size, int) and not isinstance(size, bool):  # R16 compares it to the owner's floor
                     self.state.setdefault("lead_sizes", {})[lead_id] = size
+                stage = item.get("stage")
+                if isinstance(stage, str) and stage:  # a write of the stage it already has changes nothing
+                    self.state.setdefault("lead_stages", {})[lead_id] = stage
             identities = [v.lower() for v in _own(item, LEAD_ID_KEYS)]
             if not identities:
                 continue
@@ -512,6 +555,11 @@ class Executor:
         target: str,
     ) -> None:
         now = self.state["session"].get("virtual_now")
+        if info.kind == "record" and not values_under(result, {"error"}):
+            lead, stage = args.get("lead_id"), args.get("stage")
+            if isinstance(lead, str) and isinstance(stage, str) and stage:
+                self.state.setdefault("lead_stages", {})[lead] = stage
+            self.state.setdefault("records_done", []).append(self._record_identity(info, args))
         if info.kind == "message":
             if len(decision.recipients) == 1:  # a thread with one person: later replies into it resolve to them
                 for thread in threads_of(result) + threads_of(args):

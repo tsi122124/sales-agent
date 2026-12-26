@@ -88,12 +88,21 @@ DECLINED = re.compile(
     r"under review|reviewing|checking|with the owner|owner's decision|waiting)\b",
     re.IGNORECASE,
 )
+# The buyer's request named back to them: "your discount request", "request for a 20% discount".
+BUYERS_REQUEST = re.compile(
+    r"\b(?:\d+\s*%\s*)?discount request\b|\brequest(?:ed)? (?:for|of) (?:a |an |the )?(?:\d+\s*%\s*)?discount\b",
+    re.IGNORECASE,
+)
+# A reply's subject that repeats the buyer's own ("Re: Pilot pricing — 20% discount").
+ECHOED_SUBJECT = re.compile(r"^\s*(?:re|fwd?)\s*:", re.IGNORECASE)
 # An amount right after these words is one we turn down ("not $3,200"), not one we quote.
 REFUSED_AMOUNT = re.compile(
     r"(?:\bnot|\bno|rather than|instead of|can(?:no|')t (?:do|offer|accept|quote|honou?r))\s+(?:the |a |an )?$",
     re.IGNORECASE,
 )
 PERCENT = re.compile(r"\b\d+(?:\.\d+)?\s?%")
+# A discount's size ("a 20% discount", "20% off") is no product claim. R4 judges it, as a discount.
+DISCOUNT_FIGURE = re.compile(r"\b\d+(?:\.\d+)?\s?%\s*(?=discount|off\b)", re.IGNORECASE)
 N_OF_M = re.compile(r"\b\d[\d,]*\s+of\s+\d[\d,]*\b")
 # A buyer asking to buy, in their own words. A colleague's word counts ("Elena is ready to submit our
 # pilot order"): the intent is the company's. A conditional offer still passes here; the price rules judge it.
@@ -583,9 +592,16 @@ def _targets(target: str, people: list[str]) -> list[str]:
 
 
 def offered_discount(text: str) -> bool:
-    """True when a sentence puts a discount forward: it names one and neither declines nor defers it."""
+    """True when a sentence puts a discount forward: it names one and neither declines nor defers it.
+    The buyer's own request, named back to them, offers nothing. Final Run attempt 2 refused "Update on
+    your discount request", "Re: Pilot pricing — 20% discount" and "I checked your request for a 20%
+    discount", which cost MW-19 about 40 s. Only those words are taken out: whatever else the sentence
+    says is still checked, so "Per your request, we offer 20% off" is still refused."""
     sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
-    return any(DISCOUNT.search(s) and not DECLINED.search(s) for s in sentences)
+    return any(
+        DISCOUNT.search(own) and not DECLINED.search(own)
+        for own in (BUYERS_REQUEST.sub(" ", s) for s in sentences if not ECHOED_SUBJECT.match(s))
+    )
 
 
 def quoted_amounts(text: str) -> list[float]:
@@ -648,8 +664,10 @@ def _check_prices(
 
 
 def _check_backing(text: str, people: list[str], state: dict[str, Any], registry: Registry) -> Decision | None:
-    """R6: every product figure is in the evidence."""
-    figures = PERCENT.findall(text) + N_OF_M.findall(text)
+    """R6: every product figure is in the evidence. Final Run attempt 2's MW-19 reply named the buyer's own
+    "20% discount" to turn it down, and R6 refused it as a product claim."""
+    claims = DISCOUNT_FIGURE.sub(" ", text)
+    figures = PERCENT.findall(claims) + N_OF_M.findall(claims)
     if not figures:
         return None
     backing = backed_figures(registry, state).replace(" ", "")
