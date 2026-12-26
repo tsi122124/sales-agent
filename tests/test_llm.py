@@ -16,14 +16,31 @@ KEYS = {"OPENROUTER_API_KEY": "k1", "GEMINI_API_KEY": "k2"}
 
 
 def routing(**budget: float) -> Routing:
+    """The real file's prices and budget, with routes pinned here so a config change cannot break a test."""
     raw = json.loads(Path("config/routing.json").read_text(encoding="utf-8"))
     raw["budget"].update(budget)
+    raw["routes"] = {
+        "default": ["deepseek/deepseek-v4.1-flash", "gemini-3.8-flash", "openai/gpt-6.1-terra"],
+        "lead": ["deepseek/deepseek-v4.1-flash", "openai/gpt-6.1-terra", "gemini-3.8-flash"],
+    }
     return Routing(raw)
 
 
+def status_error(code: int) -> httpx.HTTPStatusError:
+    return httpx.HTTPStatusError(str(code), request=httpx.Request("POST", "x"), response=httpx.Response(code))
+
+
 class FakeProvider:
-    def __init__(self, failing: set[str] | None = None, charged: float | None = 0.0001) -> None:
+    """failing: models that always answer 503. errors: per model, errors raised on its next calls, in order."""
+
+    def __init__(
+        self,
+        failing: set[str] | None = None,
+        charged: float | None = 0.0001,
+        errors: dict[str, list[Exception]] | None = None,
+    ) -> None:
         self.failing = set(failing or ())
+        self.errors = errors or {}
         self.charged = charged
         self.sent: list[str] = []
         self.timeouts: list[float] = []
@@ -32,7 +49,9 @@ class FakeProvider:
         self.sent.append(model.name)
         self.timeouts.append(timeout_s)
         if model.name in self.failing:
-            raise httpx.HTTPStatusError("503", request=httpx.Request("POST", "x"), response=httpx.Response(503))
+            raise status_error(503)
+        if self.errors.get(model.name):
+            raise self.errors[model.name].pop(0)
         charged = self.charged if model.provider == "openrouter" else None
         return Sent({"tool": "finish"}, 1000, 100, charged)
 
@@ -52,8 +71,20 @@ def run(tmp_path: Path) -> Run:
     run.store.close()
 
 
+PAUSES: list[float] = []
+
+
+async def no_sleep(seconds: float) -> None:
+    PAUSES.append(seconds)
+
+
 def gateway(
-    tmp_path: Path, provider: FakeProvider, clock: Clock | None = None, env: dict | None = None, **budget: float
+    tmp_path: Path,
+    provider: FakeProvider,
+    clock: Clock | None = None,
+    env: dict | None = None,
+    pause: float = 0.01,
+    **budget: float,
 ) -> ModelGateway:
     return ModelGateway(
         env if env is not None else KEYS,
@@ -62,6 +93,8 @@ def gateway(
         breaker_path=tmp_path / "breakers.json",
         send=provider,
         clock=clock or Clock(),
+        sleep=no_sleep,
+        pause=lambda: pause,
     )
 
 
@@ -79,10 +112,10 @@ async def test_a_failing_model_falls_back_and_its_breaker_opens_after_two_failur
     gw = gateway(tmp_path, provider, clock)
     for _ in range(3):
         assert (await gw.complete_json(run, "conversation", "s", "u")).model == "gemini-3.8-flash"
-    assert provider.sent.count("deepseek/deepseek-v4.1-flash") == 2  # skipped on the third call
+    assert provider.sent.count("deepseek/deepseek-v4.1-flash") == 2  # a try and its retry, then skipped
     clock.now += 301
     await gw.complete_json(run, "conversation", "s", "u")
-    assert provider.sent.count("deepseek/deepseek-v4.1-flash") == 3  # tried again after 5 minutes
+    assert provider.sent.count("deepseek/deepseek-v4.1-flash") == 4  # tried again after 5 minutes
 
 
 async def test_an_open_breaker_survives_a_restart(tmp_path: Path, run: Run) -> None:
@@ -137,7 +170,7 @@ async def test_one_event_cannot_loop_past_its_call_limit(tmp_path: Path, run: Ru
 
 async def test_a_model_with_no_listed_price_is_never_called(tmp_path: Path, run: Run) -> None:
     raw = json.loads(Path("config/routing.json").read_text(encoding="utf-8"))
-    raw["routes"]["default"] = ["some/unpriced-model", "gemini-3.8-flash"]
+    raw["routes"] = {"default": ["some/unpriced-model", "gemini-3.8-flash"]}
     provider = FakeProvider()
     gw = ModelGateway(
         KEYS,
@@ -163,6 +196,68 @@ async def test_the_lead_falls_back_to_the_stronger_paid_model_before_the_free_on
     provider = FakeProvider(failing={"deepseek/deepseek-v4.1-flash"})
     reply = await gateway(tmp_path, provider).complete_json(run, "lead", "s", "u")
     assert reply.model == "openai/gpt-6.1-terra"
+
+
+async def test_a_spent_budget_never_blocks_the_free_model(tmp_path: Path, run: Run) -> None:
+    gw = gateway(tmp_path, FakeProvider(charged=0.02), per_run_max_usd=0.01)
+    await gw.complete_json(run, "conversation", "s", "u")  # the provider charged more than the whole run cap
+    reply = await gw.complete_json(run, "conversation", "s", "u")
+    assert reply.model == "gemini-3.8-flash"
+
+
+def test_every_routed_model_has_a_price_and_every_paid_one_fits_the_per_call_cap() -> None:
+    live = Routing.load()
+    for name in {m for route in live.routes.values() for m in route}:
+        model = live.models[name]  # a routed model with no price would be refused at run time
+        worst = model.worst_case_usd(40_000, live.max_output_tokens)  # a large context
+        assert worst <= live.budget["per_call_max_usd"], name
+
+
+DEEPSEEK, TERRA, GEMINI = "deepseek/deepseek-v4.1-flash", "openai/gpt-6.1-terra", "gemini-3.8-flash"
+
+
+async def test_a_brief_failure_on_the_first_model_is_retried_before_moving_up(tmp_path: Path, run: Run) -> None:
+    provider = FakeProvider(errors={DEEPSEEK: [status_error(503)]})
+    reply = await gateway(tmp_path, provider).complete_json(run, "lead", "s", "u")
+    assert reply.model == DEEPSEEK and provider.sent == [DEEPSEEK, DEEPSEEK]  # never reached Terra
+
+
+async def test_a_reply_that_is_not_json_is_retried(tmp_path: Path, run: Run) -> None:
+    provider = FakeProvider(errors={DEEPSEEK: [ValueError("no JSON object in the reply")]})
+    reply = await gateway(tmp_path, provider).complete_json(run, "lead", "s", "u")
+    assert reply.model == DEEPSEEK and provider.sent == [DEEPSEEK, DEEPSEEK]
+
+
+async def test_a_timeout_is_never_retried(tmp_path: Path, run: Run) -> None:
+    provider = FakeProvider(errors={DEEPSEEK: [httpx.ReadTimeout("slow")]})
+    reply = await gateway(tmp_path, provider).complete_json(run, "conversation", "s", "u")
+    assert reply.model == GEMINI and provider.sent == [DEEPSEEK, GEMINI]
+
+
+async def test_a_refused_key_skips_every_model_on_that_provider(tmp_path: Path, run: Run) -> None:
+    provider = FakeProvider(errors={DEEPSEEK: [status_error(402)]})  # out of money
+    gw = gateway(tmp_path, provider)
+    reply = await gw.complete_json(run, "lead", "s", "u")
+    assert reply.model == GEMINI and provider.sent == [DEEPSEEK, GEMINI]  # Terra, also OpenRouter, skipped
+    await gw.complete_json(run, "lead", "s", "u")
+    assert provider.sent == [DEEPSEEK, GEMINI, GEMINI]  # the next call does not knock on OpenRouter again
+
+
+async def test_a_middle_model_is_not_retried_but_the_free_last_one_is(tmp_path: Path, run: Run) -> None:
+    provider = FakeProvider(failing={DEEPSEEK}, errors={TERRA: [status_error(503)]})  # lead: DeepSeek, Terra, Gemini
+    reply = await gateway(tmp_path, provider).complete_json(run, "lead", "s", "u")
+    assert reply.model == GEMINI and provider.sent == [DEEPSEEK, DEEPSEEK, TERRA, GEMINI]
+
+    provider = FakeProvider(failing={DEEPSEEK}, errors={GEMINI: [status_error(503)]})
+    reply = await gateway(tmp_path / "b", provider).complete_json(run, "conversation", "s", "u")
+    assert reply.model == GEMINI and provider.sent == [DEEPSEEK, DEEPSEEK, GEMINI, GEMINI]
+
+
+async def test_no_retry_when_the_pause_would_leave_too_little_time(tmp_path: Path, run: Run) -> None:
+    provider = FakeProvider(errors={DEEPSEEK: [status_error(503)]})
+    gw = gateway(tmp_path, provider, pause=2.0)
+    reply = await gw.complete_json(run, "conversation", "s", "u", deadline=time.monotonic() + 6.5)
+    assert reply.model == GEMINI and provider.sent == [DEEPSEEK, GEMINI]  # 6.5 - 2 s pause < 5 s
 
 
 async def test_a_try_never_outlives_the_events_deadline(tmp_path: Path, run: Run) -> None:
