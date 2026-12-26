@@ -133,3 +133,15 @@ def test_a_made_up_channel_is_refused_and_the_refusal_names_the_persons_channel(
     args = {"channel_id": "email", "to": "liam@brightforge.example", "payload": {"body": "Hello."}}
     decision = decide(Action(tool, args, "conversation"), state, REGISTRY, False)
     assert decision.tier == "deny" and "c2_f_email" in decision.reason
+
+
+async def test_the_new_event_is_handled_before_the_backlog(runs: Runs) -> None:
+    """Attempt 1 worked the backlog first, so one slow event made every later one late."""
+    await open_run(runs)
+    world = FinalTeamWorld()
+    runs.get("r1").store.defer_event(event("p3-airgap"))  # a deferred event waiting in the backlog
+    answer = await deliver(runs, world, ScriptedModel({}), event("p2-optout"))
+    assert answer["status"] == "handled"
+    order = [t["event_id"] for t in runs.get("r1").store.traces() if t["kind"] == "event_payload"]
+    assert order == ["p2-optout", "p3-airgap"]
+    assert runs.get("r1").store.pending_events() == []  # time was left, so the backlog was finished too

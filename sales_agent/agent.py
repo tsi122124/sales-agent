@@ -205,15 +205,19 @@ class Team:
             if not state["tools"]:
                 await self._discover(run, state, world, args["event_id"])
             waiting = [p for p in run.store.pending_events() if p["event_id"] != args["event_id"]]
-            # A few per event, oldest first, so a backlog never starves new events.
+            # The new event first, then the backlog with the time left. Final Run attempt 1 did the
+            # backlog first: one slow event took the time of every event after it, and all were deferred.
+            summaries.append(await self._process(run, state, world, args, deadline))
             for pending in waiting[:PENDING_PER_EVENT]:
+                if deadline - time.monotonic() < MIN_STEP_S:
+                    break
                 try:
                     await self._process(run, state, world, pending, deadline)
                 except OutOfTime:
-                    raise  # progress is checkpointed; not a failure
+                    break  # its progress is checkpointed; it resumes on the next event
                 except (ModelRefused, ModelUnavailable):
                     run.store.pending_failed(pending["event_id"])
-                    raise  # the new event would meet the same outage or limit
+                    break  # the rest would meet the same outage or limit; the new event is already done
                 except Exception as error:
                     # One broken backlog event must not take the new event down with it.
                     log.exception("deferred event %s failed", pending["event_id"])
@@ -224,7 +228,6 @@ class Team:
                     continue
                 run.store.pending_done(pending["event_id"])
                 run.store.trace(pending["event_id"], "deferred_event_finished", by_event=args["event_id"])
-            summaries.append(await self._process(run, state, world, args, deadline))
 
     def _open_session(self, run: Run, state: dict[str, Any]) -> None:
         if state["session"].get("run_id"):
