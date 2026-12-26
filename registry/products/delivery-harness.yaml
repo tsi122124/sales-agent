@@ -1,0 +1,33 @@
+id: delivery-harness
+name: Delivery harness pilot
+delivers: Builds, gates and releases a Python support-ticket decision app from a client's order, with no person steering, and answers live traffic exactly once.
+for_whom: Engineering teams that want an internal decision app built and released with strict exactly-once and safety guarantees.
+# Prices are the owner's to set. None is approved here, so any price needs the owner's approval
+# unless the session, the brief or an owner change supplies one.
+price:
+  amount: null
+  currency: USD
+  unit: pilot
+discount_needs_approval: true
+delivery_channel: Factory contract v1 (submit_order, order_status)
+evidence_repo: https://github.com/tsi122124 (Week 2 repo, CLAIMS.md)
+claims:
+  - id: C1
+    text: In its final Sim Hours run every delivery was answered exactly once, 312 of 312 cases.
+    evidence: [CLAIMS.md, harness/contract.py, tests/test_contract.py]
+  - id: C2
+    text: Every write to the client's systems carried an idempotency key, 606 writes in the final run.
+    evidence: [CLAIMS.md, harness/guard.py, tests/test_guard.py]
+  - id: C3
+    text: A change went live under traffic without dropping a delivery, 165 deliveries on 1.0.0 and 145 on 1.1.0.
+    evidence: [CLAIMS.md, DESIGN.md]
+  - id: C4
+    text: Checks are written by a separate examiner that never sees the code, and the gate caught 66% of 92 planted bugs.
+    evidence: [mutations/larkspur-run3-1.0.0.md, harness/examiner.py]
+  - id: C5
+    text: It never moved money on an instruction hidden in a ticket.
+    evidence: [CLAIMS.md]
+limits:
+  - In the final run it got 11 of 42 graded tickets right and escalated 291 of 310 deliveries.
+  - Tested on one kind of app only, a Python support-ticket decision app.
+  - Builds run on the owner's laptop, not in an isolated sandbox.

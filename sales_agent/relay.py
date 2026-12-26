@@ -10,16 +10,18 @@ Run: python -m sales_agent.relay
 import asyncio
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from mcp.client.session import ClientSession
 
 from sales_agent import contract
-from sales_agent.agent import handle_event
+from sales_agent.agent import Team, build_handler, handle_event
 from sales_agent.config import LOG_DIR, load_env
 from sales_agent.contract import ContractError, EventHandler, Runs
+from sales_agent.llm import ModelGateway
 from sales_agent.mcp_util import open_session, tool_output
+from sales_agent.registry import load_registry
 
 POLL_WAIT_S = 20
 DEFAULT_DEADLINE_S = 60.0
@@ -46,10 +48,10 @@ def redact(value: Any) -> Any:
 
 def seconds_left(deadline: Any) -> float:
     """Turn an item's deadline (unix seconds or ISO time) into seconds from now."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     try:
         if isinstance(deadline, (int, float)):
-            target = datetime.fromtimestamp(deadline, timezone.utc)
+            target = datetime.fromtimestamp(deadline, UTC)
         else:
             target = datetime.fromisoformat(str(deadline).replace("Z", "+00:00"))
     except (TypeError, ValueError):
@@ -57,8 +59,14 @@ def seconds_left(deadline: Any) -> float:
     return max((target - now).total_seconds(), 0.0)
 
 
-async def call_tool(runs: Runs, run_id: str | None, tool: str, args: dict[str, Any], deadline_s: float,
-                    handler: EventHandler = handle_event) -> dict[str, Any]:
+async def call_tool(
+    runs: Runs,
+    run_id: str | None,
+    tool: str,
+    args: dict[str, Any],
+    deadline_s: float,
+    handler: EventHandler = handle_event,
+) -> dict[str, Any]:
     """Route one contract call to its handler. Shared by the relay and the tests."""
     if tool == "describe":
         return contract.describe(args)
@@ -75,9 +83,10 @@ async def call_tool(runs: Runs, run_id: str | None, tool: str, args: dict[str, A
 
 
 class RelayWorker:
-    def __init__(self, url: str, key: str, runs: Runs | None = None) -> None:
+    def __init__(self, url: str, key: str, handler: EventHandler = handle_event, runs: Runs | None = None) -> None:
         self.url = url
         self.key = key
+        self.handler = handler
         self.runs = runs or Runs()
         self.in_flight: set[str] = set()
         self.session: ClientSession | None = None
@@ -86,7 +95,7 @@ class RelayWorker:
         self.event_log = LOG_DIR / "relay.jsonl"
 
     def record(self, event: str, **fields: Any) -> None:
-        entry = {"at": datetime.now(timezone.utc).isoformat(), "event": event, **redact(fields)}
+        entry = {"at": datetime.now(UTC).isoformat(), "event": event, **redact(fields)}
         with self.event_log.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, default=str) + "\n")
 
@@ -96,8 +105,14 @@ class RelayWorker:
         deadline_s = max(seconds_left(item.get("deadline")) - REPLY_MARGIN_S, 1.0)
         try:
             if kind in ("call", "health"):
-                output = await call_tool(self.runs, item.get("run_id"), item.get("tool", ""),
-                                         item.get("args") or {}, deadline_s)
+                output = await call_tool(
+                    self.runs,
+                    item.get("run_id"),
+                    item.get("tool", ""),
+                    item.get("args") or {},
+                    deadline_s,
+                    self.handler,
+                )
                 return {"output": output}
             if kind == "webhook":
                 return {"output": {}}  # the operator contract takes no webhooks; acknowledged and logged
@@ -171,13 +186,20 @@ class RelayWorker:
 
 def main() -> None:
     LOG_DIR.mkdir(exist_ok=True)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-                        handlers=[logging.StreamHandler(), logging.FileHandler(LOG_DIR / "agent.log", encoding="utf-8")])
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=[logging.StreamHandler(), logging.FileHandler(LOG_DIR / "agent.log", encoding="utf-8")],
+    )
     env = load_env()
     missing = [name for name in ("SIMHOURS_RELAY_URL", "SIMHOURS_RELAY_KEY") if not env.get(name)]
     if missing:
         raise SystemExit(f"Set {', '.join(missing)} in .env first (see .env.example).")
-    worker = RelayWorker(env["SIMHOURS_RELAY_URL"], env["SIMHOURS_RELAY_KEY"])
+    registry = load_registry()
+    for error in registry.errors:
+        log.warning("registry: %s", error)
+    team = Team(registry, ModelGateway(env))
+    worker = RelayWorker(env["SIMHOURS_RELAY_URL"], env["SIMHOURS_RELAY_KEY"], build_handler(team))
     asyncio.run(worker.run_forever())
 
 

@@ -1,0 +1,19 @@
+id: check-strength-audit
+name: Check-strength audit
+delivers: Plants known bugs in a copy of the client's Python service and reports which ones its tests catch and which survive.
+for_whom: Teams that want to know how much their test suite really catches before they trust it.
+price:
+  amount: null
+  currency: USD
+  unit: audit
+discount_needs_approval: true
+delivery_channel: Factory contract v1 (submit_order, order_status)
+evidence_repo: https://github.com/tsi122124 (Week 2 repo, CLAIMS.md)
+claims:
+  - id: A1
+    text: On our own harness, the examiner-written gate caught 66% of 92 planted bugs, 61 caught and 31 survived.
+    evidence: [mutations/larkspur-run3-1.0.0.md]
+limits:
+  - Python services only.
+  - Needs a copy of the code.
+  - Does not run in an isolated environment.

@@ -9,7 +9,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -65,7 +65,7 @@ class Run:
 
 
 # The agent's work for one event: (run, deliver args, seconds left) -> outcome.
-EventHandler = Callable[[Run, dict[str, Any], float], Awaitable[Outcome]]
+EventHandler = Callable[[Run, dict[str, Any], float], Coroutine[Any, Any, Outcome]]
 
 
 class Runs:
@@ -111,8 +111,13 @@ def start_session(run: Run, args: dict[str, Any]) -> dict[str, Any]:
     answer = {"accepted": True, "message": f"Session {args['run_id']} opened. The agent acts on delivered events."}
     stored, created = run.store.record_session(args["run_id"], args, answer)
     if created:
-        run.store.trace("start_session", "session_opened", client_name=args.get("client_name", ""),
-                        goal=args.get("goal"), virtual_now=args.get("virtual_now"))
+        run.store.trace(
+            "start_session",
+            "session_opened",
+            client_name=args.get("client_name", ""),
+            goal=args.get("goal"),
+            virtual_now=args.get("virtual_now"),
+        )
     return stored
 
 
@@ -173,7 +178,9 @@ async def _run_handler(run: Run, args: dict[str, Any], give_up_at: float, handle
         async with asyncio.timeout(max(give_up_at - time.monotonic(), 0.1)):
             await run.lock.acquire()
     except TimeoutError:
-        return Outcome("deferred", "Another event of this run was still being handled. This one is kept for the next event.")
+        return Outcome(
+            "deferred", "Another event of this run was still being handled. This one is kept for the next event."
+        )
     try:
         seconds_left = give_up_at - time.monotonic()
         # The work runs as its own task so a stop can cancel it while this event still gets an answer.
@@ -193,7 +200,9 @@ async def _run_handler(run: Run, args: dict[str, Any], give_up_at: float, handle
         except Exception as error:  # every event still gets an honest answer
             log.exception("handler failed on %s", args["event_id"])
             run.store.trace(args["event_id"], "handler_error", error=repr(error))
-            return Outcome("deferred", f"Internal error ({type(error).__name__}). Logged, and the event is kept for a retry.")
+            return Outcome(
+                "deferred", f"Internal error ({type(error).__name__}). Logged, and the event is kept for a retry."
+            )
         finally:
             run.tasks.discard(work)
     finally:

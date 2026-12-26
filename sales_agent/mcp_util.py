@@ -24,12 +24,14 @@ class ToolCallError(Exception):
 async def open_session(url: str, bearer: str, read_timeout_s: float = 60.0) -> AsyncIterator[ClientSession]:
     """Open an initialised MCP session to url, authenticated with a bearer token."""
     timeout = httpx.Timeout(10.0, read=read_timeout_s)
-    async with httpx.AsyncClient(headers={"Authorization": f"Bearer {bearer}"}, timeout=timeout,
-                                 verify=TLS_CONTEXT) as http:
-        async with streamable_http_client(url, http_client=http) as streams:
-            async with ClientSession(streams[0], streams[1]) as session:
-                await session.initialize()
-                yield session
+    async with (
+        httpx.AsyncClient(headers={"Authorization": f"Bearer {bearer}"}, timeout=timeout, verify=TLS_CONTEXT) as http,
+        # mcp types this as httpx2.AsyncClient. An httpx client is what my Week 2 relay passed in all its runs.
+        streamable_http_client(url, http_client=http) as streams,  # type: ignore[arg-type]
+        ClientSession(streams[0], streams[1]) as session,
+    ):
+        await session.initialize()
+        yield session
 
 
 def tool_output(result: Any) -> dict[str, Any]:
