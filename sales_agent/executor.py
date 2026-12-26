@@ -293,6 +293,8 @@ class Executor:
         if not channels:
             return ""
         self.state["channels"] = {**(self.state.get("channels") or {}), **channels}
+        # In full, unlike the read's trace: the log then shows the formats each channel really declared.
+        self.run.store.trace(self.event_id, "channels_learned", owners=channels, details=details)
         return f"Channel owners recorded for {len(channels)} channels."
 
     def _after_ask(self, args: dict[str, Any], result: Any) -> str:

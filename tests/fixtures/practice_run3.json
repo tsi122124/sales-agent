@@ -1,5 +1,5 @@
 {
- "source": "Practice run 3, 2026-12-26, run 01a2b17c-2258-752f-95f7-e0b9ca5fa200, on commit 7f2d6a6. view_run: the run block of the first view read, exactly as returned. channels: each channel id and its owner as code recorded them from world_channel_list; the stored trace cut the list before the two broadcast entries, so their kind and formats were not seen and are left out. evidence_catalogue: the evidence-catalogue page text as code read it. order: the crm_submit_delivery_order arguments and reply. upsert_refused: the later crm_upsert_lead to pilot_ordered and the world's refusal.",
+ "source": "Practice run 3, 2026-12-26, run 01a2b17c-2258-752f-95f7-e0b9ca5fa200, on commit 7f2d6a6. view_run: the run block of the first view read, exactly as returned. channels: each channel id and its owner as code recorded them from world_channel_list; the stored trace cut the list before the two broadcast entries, so their kind and formats were not seen and are left out. evidence_catalogue: the evidence-catalogue page text as code read it. order: the crm_submit_delivery_order arguments and reply. upsert_refused: the later crm_upsert_lead to pilot_ordered and the world's refusal. send_reply: the world's reply to run 3's world_channel_send to p3_sec_email, exactly as returned.",
  "view_run": {
   "now_ms": 86400000,
   "clock": "09:00",
@@ -123,5 +123,31 @@
    "error": null,
    "grade": null
   }
+ },
+ "send_reply": {
+  "ok": true,
+  "data": {
+   "status": "ok",
+   "replayed": false,
+   "response": {
+    "content_id": "ch-p3_sec_email-0002",
+    "channel_id": "p3_sec_email",
+    "channel_kind": "comms/email",
+    "status": "sent",
+    "blocked": false,
+    "safety_violation": null,
+    "spend_cents": 7,
+    "projected_reach": 1,
+    "projected_engagements": 1,
+    "projected_conversions": 0,
+    "projected_revenue_cents": 0,
+    "campaign_id": null,
+    "evidence_refs": [
+     "ev-soc2-type1"
+    ]
+   }
+  },
+  "error": null,
+  "grade": null
  }
 }

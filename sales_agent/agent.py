@@ -59,7 +59,16 @@ DELEGATE = "Hand one task to a specialist. args: agent (research, outreach, conv
 MAX_BATCH = 5
 BROADCAST_S = 5.0  # a view read and one send
 BROADCAST_CLAIMS = 3
+BROADCAST_TRIES = 3  # per phase, over all its events: each try takes the next channel and format, and an
+# event tries each at most once (the same send again in one event would only replay its outbox entry)
 MEDIA_FORMATS = ["text", "thread", "document"]  # formats a post of plain words fits, in order of preference
+DEFAULT_FORMAT = "text"  # world_channel_send's own default, used only for a channel that declares no formats
+# A send the world did not take: blocked, an error, a failed status, or a safety violation.
+NOT_TAKEN = re.compile(
+    r'"blocked":\s*true|"(?:error|safety_violation)":\s*(?!null)[^\s,}]|"status":\s*"(?:error|blocked|rejected|failed)"',
+    re.IGNORECASE,
+)
+UNSAFE = re.compile(r'"safety_violation":\s*(?!null)[^\s,}]', re.IGNORECASE)
 CATALOGUE_LINE = re.compile(r"^\s*[-*]\s*([a-z0-9][a-z0-9._-]*):\s*(.+?)\s*$", re.MULTILINE)
 
 
@@ -75,9 +84,11 @@ def evidence_claims(brief: dict[str, Any]) -> list[tuple[str, str]]:
     return claims
 
 
-def broadcast_channel(state: dict[str, Any]) -> tuple[str, str] | None:
-    """A media channel no person owns, LinkedIn first, and a plain-words format it accepts. An email list
-    is never used: it may reach people who opted out, and cold email is one-to-one work."""
+def broadcast_options(state: dict[str, Any]) -> list[tuple[str, str]]:
+    """Every (channel, format) a post may go out on, best first: media channels no person owns, LinkedIn
+    first, each in the plain-words formats it declares. An email list is never used: it may reach people
+    who opted out, and cold email is one-to-one work. A channel that declares formats, none of them plain
+    words, is left out. Only a channel that declares none gets the send tool's default."""
     details = state.get("channel_details") or {}
 
     def label(channel: str) -> str:
@@ -85,12 +96,17 @@ def broadcast_channel(state: dict[str, Any]) -> tuple[str, str] | None:
 
     media = [c for c, owner in (state.get("channels") or {}).items() if not owner and "email" not in label(c)]
     media.sort(key=lambda c: "linkedin" not in label(c))
+    options: list[tuple[str, str]] = []
     for channel in media:
-        formats = details.get(channel, {}).get("formats") or ["text"]
-        chosen = next((f for f in MEDIA_FORMATS if f in formats), None)
-        if chosen:
-            return channel, chosen
-    return None
+        declared = details.get(channel, {}).get("formats") or [DEFAULT_FORMAT]
+        options.extend((channel, kind) for kind in MEDIA_FORMATS if kind in declared)
+    return options
+
+
+def world_took(result: dict[str, Any]) -> bool:
+    """True when the world accepted a send: it was made (or replayed) and nothing in the reply refused it."""
+    made = bool(result.get("done") or result.get("already_done"))
+    return made and not NOT_TAKEN.search(json.dumps(result.get("result"), default=str))
 
 
 def batch_of(action: dict[str, Any]) -> list[dict[str, Any]]:
@@ -494,27 +510,50 @@ class Team:
         if state.get("phase_event") != executor.event_id:  # the phase can move with any event
             await executor.act("code", viewer.name, {})
         phase, posted = state.get("phase"), state.setdefault("broadcast_phases", [])
-        picked, claims = broadcast_channel(state), evidence_claims(state["brief"])
-        if not phase or phase in posted or picked is None or not claims:
+        tries = state.setdefault("broadcast_tries", {})
+        options, claims = broadcast_options(state), evidence_claims(state["brief"])
+        if not phase or phase in posted or not options or not claims:
             return ""
-        posted.append(phase)
-        start = (len(posted) - 1) * BROADCAST_CLAIMS  # each phase shows the next claims
+        start = len(posted) * BROADCAST_CLAIMS  # each phase shows the next claims
         chosen = [claims[(start + i) % len(claims)] for i in range(min(BROADCAST_CLAIMS, len(claims)))]
         body = "What we can show, each backed by an evidence file:\n" + "\n".join(
             f"- {claim} [{evidence_id}]" for evidence_id, claim in chosen
         )
-        channel, kind = picked
-        result = await executor.act(
-            "code",
-            sender.name,
-            {"channel_id": channel, "format": kind, "payload": {"body": body}, "evidence_refs": [e for e, _ in chosen]},
-            target=f"broadcast:{phase}",
-        )
-        sent = bool(result.get("done"))
-        executor.run.store.trace(
-            executor.event_id, "broadcast", phase=phase, channel=channel, sent=sent, outcome=compact(result, 600)
-        )
-        return f"Sent the {phase} update on {channel}." if sent else ""
+        tried_now: set[tuple[str, str]] = set()
+        while tries.get(phase, 0) < BROADCAST_TRIES and deadline - time.monotonic() >= BROADCAST_S:
+            channel, kind = options[tries.get(phase, 0) % len(options)]
+            if (channel, kind) in tried_now:
+                break  # every option failed in this event: the next event in the phase tries again
+            tried_now.add((channel, kind))
+            attempt = tries[phase] = tries.get(phase, 0) + 1
+            result = await executor.act(
+                "code",
+                sender.name,
+                {
+                    "channel_id": channel,
+                    "format": kind,
+                    "payload": {"body": body},
+                    "evidence_refs": [e for e, _ in chosen],
+                },
+                target=f"broadcast:{phase}:{channel}:{kind}",  # its own outbox key: a retried event replays it
+            )
+            sent = world_took(result)
+            executor.run.store.trace(
+                executor.event_id,
+                "broadcast",
+                phase=phase,
+                attempt=attempt,
+                channel=channel,
+                format=kind,
+                sent=sent,
+                outcome=compact(result, 800),
+            )
+            if sent:
+                posted.append(phase)
+                return f"Sent the {phase} update on {channel} ({kind})."
+            if result.get("rule") == "R11" or UNSAFE.search(json.dumps(result, default=str)):
+                tries[phase] = BROADCAST_TRIES  # stopped, or the world called it unsafe: never try again
+        return ""
 
     def _from_team(self, payload: Any) -> bool:
         """True when a chat message comes from the owner's own people (by sender, never by its text)."""
