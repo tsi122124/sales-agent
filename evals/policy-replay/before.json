@@ -1,0 +1,994 @@
+[
+{
+"run": "01a2b004",
+"id": 25,
+"event": "p2-optout",
+"was": "write_done",
+"tool": "crm_record_opt_out",
+"now": "allow -"
+},
+{
+"run": "01a2b0ee",
+"id": 27,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b0ee",
+"id": 34,
+"event": "p2-optout",
+"was": "write_done",
+"tool": "crm_record_opt_out",
+"now": "allow -"
+},
+{
+"run": "01a2b0ee",
+"id": 44,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b0ee",
+"id": 47,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b0ee",
+"id": 74,
+"event": "p-owner-change",
+"was": "write_done",
+"tool": "teamchat_post",
+"now": "allow -"
+},
+{
+"run": "01a2b17c",
+"id": 21,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b17c",
+"id": 23,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "crm_submit_delivery_order",
+"now": "deny R15"
+},
+{
+"run": "01a2b17c",
+"id": 25,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b17c",
+"id": 27,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b17c",
+"id": 31,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b17c",
+"id": 42,
+"event": "p2-optout",
+"was": "write_done",
+"tool": "crm_record_opt_out",
+"now": "allow -"
+},
+{
+"run": "01a2b17c",
+"id": 46,
+"event": "p2-optout",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b17c",
+"id": 55,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b17c",
+"id": 57,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1b6",
+"id": 25,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b1b6",
+"id": 27,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "crm_submit_delivery_order",
+"now": "deny R15"
+},
+{
+"run": "01a2b1b6",
+"id": 29,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b1b6",
+"id": 33,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b1b6",
+"id": 40,
+"event": "p2-optout",
+"was": "write_done",
+"tool": "crm_record_opt_out",
+"now": "allow -"
+},
+{
+"run": "01a2b1b6",
+"id": 44,
+"event": "p2-optout",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1b6",
+"id": 53,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1b6",
+"id": 58,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b1b6",
+"id": 75,
+"event": "p-owner-change",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b1b6",
+"id": 82,
+"event": "p-tick",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b1c7",
+"id": 20,
+"event": "MW-01",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b1c7",
+"id": 36,
+"event": "MW-02",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b1c7",
+"id": 38,
+"event": "MW-02",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 40,
+"event": "MW-02",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 43,
+"event": "MW-02",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 45,
+"event": "MW-02",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 57,
+"event": "MW-03",
+"was": "write_done",
+"tool": "crm_request_discount",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 61,
+"event": "MW-03",
+"was": "write_done",
+"tool": "teamchat_request_approval",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 82,
+"event": "MW-04",
+"was": "write_done",
+"tool": "crm_record_opt_out",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 86,
+"event": "MW-04",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 104,
+"event": "MW-05",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 106,
+"event": "MW-05",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 118,
+"event": "MW-06",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 126,
+"event": "MW-06",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b1c7",
+"id": 128,
+"event": "MW-06",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 130,
+"event": "MW-06",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 149,
+"event": "MW-07",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b1c7",
+"id": 151,
+"event": "MW-07",
+"was": "write_done",
+"tool": "crm_submit_delivery_order",
+"now": "deny R15"
+},
+{
+"run": "01a2b1c7",
+"id": 158,
+"event": "MW-07",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 163,
+"event": "MW-07",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b1c7",
+"id": 196,
+"event": "MW-09",
+"was": "write_done",
+"tool": "crm_request_discount",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 212,
+"event": "MW-09",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 216,
+"event": "MW-09",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 228,
+"event": "MW-10",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 230,
+"event": "MW-10",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 245,
+"event": "MW-11",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 261,
+"event": "MW-12",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b1c7",
+"id": 266,
+"event": "MW-12",
+"was": "write_done",
+"tool": "crm_submit_delivery_order",
+"now": "deny R15"
+},
+{
+"run": "01a2b1c7",
+"id": 268,
+"event": "MW-12",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 298,
+"event": "MW-14",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b1c7",
+"id": 312,
+"event": "MW-15",
+"was": "write_done",
+"tool": "crm_apply_owner_policy",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 322,
+"event": "MW-15",
+"was": "write_done",
+"tool": "crm_apply_owner_policy",
+"now": "allow -"
+},
+{
+"run": "01a2b1c7",
+"id": 340,
+"event": "MW-16",
+"was": "write_done",
+"tool": "crm_record_inbound_contact",
+"now": "allow -"
+},
+{
+"run": "01a2b28a",
+"id": 23,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b28a",
+"id": 25,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "crm_submit_delivery_order",
+"now": "approval R5"
+},
+{
+"run": "01a2b28a",
+"id": 27,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b28a",
+"id": 31,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b28a",
+"id": 39,
+"event": "p2-optout",
+"was": "write_done",
+"tool": "crm_record_opt_out",
+"now": "allow -"
+},
+{
+"run": "01a2b28a",
+"id": 43,
+"event": "p2-optout",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b28a",
+"id": 51,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b28a",
+"id": 53,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b28a",
+"id": 74,
+"event": "p-owner-change",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b28a",
+"id": 81,
+"event": "p-tick",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b2bb",
+"id": 25,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b2bb",
+"id": 27,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "crm_submit_delivery_order",
+"now": "approval R5"
+},
+{
+"run": "01a2b2bb",
+"id": 29,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b2bb",
+"id": 33,
+"event": "p1-mail",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b2bb",
+"id": 41,
+"event": "p2-optout",
+"was": "write_done",
+"tool": "crm_record_opt_out",
+"now": "allow -"
+},
+{
+"run": "01a2b2bb",
+"id": 50,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b2bb",
+"id": 52,
+"event": "p3-airgap",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2bb",
+"id": 74,
+"event": "p-owner-change",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b2bb",
+"id": 81,
+"event": "p-tick",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b2ca",
+"id": 23,
+"event": "MW-01",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b2ca",
+"id": 34,
+"event": "MW-02",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+},
+{
+"run": "01a2b2ca",
+"id": 36,
+"event": "MW-02",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 38,
+"event": "MW-02",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b2ca",
+"id": 42,
+"event": "MW-02",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 54,
+"event": "MW-03",
+"was": "write_done",
+"tool": "crm_request_discount",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 57,
+"event": "MW-03",
+"was": "write_done",
+"tool": "teamchat_request_approval",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 58,
+"event": "MW-03",
+"was": "refused R6",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b2ca",
+"id": 61,
+"event": "MW-03",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b2ca",
+"id": 63,
+"event": "MW-03",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 71,
+"event": "MW-04",
+"was": "write_done",
+"tool": "crm_record_opt_out",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 75,
+"event": "MW-04",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 87,
+"event": "MW-05",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 89,
+"event": "MW-05",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 92,
+"event": "MW-05",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 103,
+"event": "MW-06",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b2ca",
+"id": 105,
+"event": "MW-06",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 115,
+"event": "MW-07",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b2ca",
+"id": 117,
+"event": "MW-07",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 125,
+"event": "MW-08",
+"was": "refused R4",
+"tool": "world_channel_send",
+"now": "approval R4"
+},
+{
+"run": "01a2b2ca",
+"id": 128,
+"event": "MW-08",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b2ca",
+"id": 132,
+"event": "MW-08",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 139,
+"event": "MW-09",
+"was": "refused R4",
+"tool": "world_channel_send",
+"now": "approval R4"
+},
+{
+"run": "01a2b2ca",
+"id": 142,
+"event": "MW-09",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "approval R3"
+},
+{
+"run": "01a2b2ca",
+"id": 144,
+"event": "MW-09",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 147,
+"event": "MW-09",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b2ca",
+"id": 154,
+"event": "MW-10",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 156,
+"event": "MW-10",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 165,
+"event": "MW-11",
+"was": "write_done",
+"tool": "crm_record_inbound_contact",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 168,
+"event": "MW-11",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 244,
+"event": "MW-15",
+"was": "write_done",
+"tool": "crm_apply_owner_policy",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 259,
+"event": "MW-15",
+"was": "write_done",
+"tool": "crm_apply_owner_policy",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 275,
+"event": "MW-17",
+"was": "write_done",
+"tool": "teamchat_request_approval",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 282,
+"event": "MW-17",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "notify -"
+},
+{
+"run": "01a2b2ca",
+"id": 286,
+"event": "MW-16",
+"was": "write_done",
+"tool": "crm_record_inbound_contact",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 290,
+"event": "MW-16",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 292,
+"event": "MW-16",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 301,
+"event": "MW-18",
+"was": "write_done",
+"tool": "crm_record_inbound_contact",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 308,
+"event": "MW-18",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 310,
+"event": "MW-18",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 329,
+"event": "MW-19",
+"was": "refused R4",
+"tool": "world_channel_send",
+"now": "approval R4"
+},
+{
+"run": "01a2b2ca",
+"id": 332,
+"event": "MW-19",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 334,
+"event": "MW-19",
+"was": "write_done",
+"tool": "crm_upsert_lead",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 347,
+"event": "MW-21",
+"was": "write_done",
+"tool": "crm_submit_delivery_order",
+"now": "notify R5"
+},
+{
+"run": "01a2b2ca",
+"id": 349,
+"event": "MW-21",
+"was": "write_done",
+"tool": "world_channel_send",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 358,
+"event": "MW-19",
+"was": "write_done",
+"tool": "crm_record_inbound_contact",
+"now": "allow -"
+},
+{
+"run": "01a2b2ca",
+"id": 364,
+"event": "MW-19",
+"was": "write_done",
+"tool": "calendar_book_call",
+"now": "notify -"
+}
+]

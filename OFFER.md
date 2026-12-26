@@ -2,6 +2,8 @@
 
 Generated from `registry/products/`. Each product is one file. A new product is a new file, and the same agents sell it from that entry alone (`tests/test_registry.py::test_a_new_product_is_a_new_file`). Prices are the owner's: a product with no approved price can only be quoted once the session, the Owner Brief or an owner change supplies one, or the owner approves it.
 
+The evidence files named below are in the Week 2 repo, not this one.
+
 ## Check-strength audit (`check-strength-audit`)
 
 Plants known bugs in a copy of the client's Python service and reports which ones its tests catch and which survive.

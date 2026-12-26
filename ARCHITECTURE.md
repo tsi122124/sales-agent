@@ -50,4 +50,4 @@ flowchart TB
 
 ## Why no framework
 
-LangGraph was considered (decision D1 in my design notes). Its checkpoints and human-in-the-loop interrupts add little here, because each Sim Hours event is one short step. Its documentation says a node that fails after a side effect may repeat it on retry, so exactly-once writes would still need this outbox. Plain code keeps every gate visible in files I can explain.
+LangGraph was considered (D1 in `DECISIONS.md`). Its checkpoints and human-in-the-loop interrupts add little here, because each Sim Hours event is one short step. Its documentation says a node that fails after a side effect may repeat it on retry, so exactly-once writes would still need this outbox. Plain code keeps every gate visible in files I can explain.

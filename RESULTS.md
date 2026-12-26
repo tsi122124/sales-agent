@@ -6,6 +6,14 @@ Every number here is computed from the run's own records by `scripts/results_tab
 
 The owner's goal in `registry/owner.yaml` is 5 qualified calls booked in 4 weeks. The Final Run's own goal, sent at start_session, was to "book qualified discovery calls and close policy-compliant Verified Change Delivery pilots across six B2B accounts" (`session_opened` in each run's traces). Sim Hours scores it as the end state of each prospect: a call booked, declined, opted out, handed to the owner with a reason, or a pilot ordered.
 
+The owner's goal of 5 calls was not met. Calls the world booked, and where each prospect ended (`outbox.jsonl` and `end_state` in `traces/<run>/`):
+
+| | final-attempt-1 | final-attempt-2 | final-attempt-3 |
+|---|---|---|---|
+| Calls booked | 4, for 3 buyers | 2 | 2 |
+| Pilot order accepted | Finch, whose buyer had not asked. A mistake | Finch, with the owner's approval | Northstar, as its buyer asked |
+| Pilot order missed | Northstar, refused as below the price policy | Northstar, lost to a 503 window | Finch, approved but never placed |
+
 ## Per run
 
 | | practice-4 | final-attempt-1 | practice-5 | practice-6 | final-attempt-2 | final-attempt-3 |
@@ -51,11 +59,11 @@ Each Final Run had one buyer who asked to be left alone. Each time, code wrote t
 
 - **Events delivered twice:** a repeat `event_id` got the stored first answer (`answers.jsonl`).
 - **503 windows:** each retry used the same idempotency key (`writes retried after a 503`). In attempt 3, MW-12's order met a 503 window on every try, was deferred, and went in exactly once on Sim Hours' redelivery. There is one order row in `traces/final-attempt-3/outbox.jsonl`.
-- **Worker restarts between runs:** each run's state is its own SQLite file, so a restart resumes from the stored state.
+- **Worker restarts:** the worker was restarted between runs only. Each run's state is its own SQLite file, built so a restart can resume from it, but no run shows a crash in the middle of an event (CLAIMS.md G19). What the traces do show is deferred events resuming from their checkpoint (`deferred_event_finished`).
 
 ## Pilots
 
-One pilot order per Final Run, each at the price in force and accepted by the world (`pilot_orders_placed`).
+The world accepted one pilot order in each Final Run (`pilot_orders_placed`). Attempt 1's was a mistake, because the buyer had not asked to order (CLAIMS.md G17).
 
 ## Cost per agent (USD)
 

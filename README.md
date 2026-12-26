@@ -1,6 +1,6 @@
 # Sales agent: an operator agent for Sim Hours' Market Week
 
-An AI sales team that sells my Week 2 delivery harness to software buyers in Sim Hours' Market Week. It answers buyers by email and chat, books discovery calls, asks the owner for discounts and approvals, and places pilot orders. The owner's rules are enforced in code, every world write happens exactly once, and the owner can stop it at any moment.
+An AI sales team that sells my Week 2 delivery harness to software buyers in Sim Hours' Market Week. It answers buyers by email and chat, books discovery calls, asks the owner for discounts and approvals, and places pilot orders. Code enforces 14 of the owner's 17 rules, a retried world write is never made twice, and the owner can stop it at any moment.
 
 It serves the operator contract v1 (`operator@1.0.0`) over Sim Hours' relay transport.
 
@@ -104,7 +104,7 @@ Then start a run from Sim Hours. Each run's state, outbox and traces live in `wo
 .venv/Scripts/python.exe -m mypy sales_agent
 ```
 
-Before attempt 3 I also ran a regression check. It ran the test suites of earlier commits that scored 100 in practice against the new code, and replayed every real action from all recorded runs through the old and the new policy. Only the 3 intended decisions out of 124 changed. To check that the tests catch real bugs, I broke each fix on purpose (mutation testing). All 13 mutations were caught. I did not repeat these checks for e105f8f.
+Before attempt 3 I also ran a regression check. It ran the test suites of earlier commits that scored 100 in practice against the new code, and replayed every real action from all recorded runs through the old and the new policy. Only 3 decisions out of 124 changed (`evals/policy-replay/`). I did not repeat this check for e105f8f.
 
 ## Models
 
@@ -116,6 +116,7 @@ Each agent has its own route in `config/routing.json`, with the benchmark or run
 - **Libraries:** the MCP Python SDK (`mcp`), Pydantic, HTTPX, PyYAML, pytest and pytest-asyncio, Ruff and mypy, pinned in `requirements.txt`.
 - **Model evidence:** Artificial Analysis benchmarks and OpenRouter's model and price listings, cited in `config/routing.json`.
 - **Patterns:** the transactional outbox, idempotent receiver, circuit breaker and retry pattern, cited under Design decisions.
+- **My part:** I directed the work and an AI coding agent wrote the code. I set the goals and the budget, chose to keep the owner's rules in settings so they can be changed, asked for regression checks, and decided when to run, fix and stop.
 
 ## Repository layout
 
@@ -124,11 +125,12 @@ sales_agent/   contract, relay, agent team, executor, policy, store, model gatew
 registry/      owner rules, products and agent records, checked by Pydantic schemas
 config/        model routes per agent, with the evidence for each choice
 tests/         unit tests and replays of real runs, with their fixtures
-scripts/       check_models.py (each routed model is live), export_evidence.py, results_tables.py, eval_versions.py
+scripts/       check_models.py (each routed model is live), export_evidence.py, results_tables.py, eval_versions.py, policy_replay.py
 ```
 
 ## Limitations
 
+- **The owner's goal of 5 calls was not met.** Attempts 2 and 3 booked 2 calls each (RESULTS.md).
 - **The grader's expected outcomes are sealed.** The debrief names a missed case and gives a reason such as `wrong_outcome`, but not the outcome it wanted. So the cause of each miss is my reading of the traces.
 - **The discount rule reads words, not meaning.** It still refuses some honest sentences, such as "Any discount needs written approval from our owner". That costs an extra step, never a wrong send.
 - **A tool's error window lasts in virtual time**, and retries inside one event take no virtual time. A write that meets one succeeds only on a later event or a redelivery.

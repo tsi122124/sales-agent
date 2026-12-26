@@ -10,7 +10,7 @@ Each agent gets a fresh context for each step, built by code from its recipe in 
 | conversation | rules, owner_brief, products, world_view, prospect_memory, commitments, owner_notes, event, tools | 16,000 | other prospects' records |
 | outreach | rules, owner_brief, world_view, products, prospect_memory, commitments, owner_notes, event, tools | 15,000 | other prospects' records |
 | pilot | rules, owner_brief, world_view, products, prospect_memory, commitments, owner_notes, event, tools | 15,000 | other prospects' records |
-| research | rules, owner_brief, world_view, products, prospect_memory, commitments, event, tools | 14,000 | other prospects' records, prices |
+| research | rules, owner_brief, world_view, products, prospect_memory, commitments, event, tools | 14,000 | other prospects' records. The recipe also lists prices, but the Owner Brief carries them (CLAIMS.md G20) |
 
 Every agent also gets its task, and the steps it has taken so far on this event.
 
