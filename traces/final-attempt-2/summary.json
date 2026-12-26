@@ -1,0 +1,49 @@
+{
+ "run_id": "01a2b2ca-f9ea-71f7-936c-20f5a95f022b",
+ "commit": "2313467",
+ "events_answered": {
+  "handled": 14,
+  "deferred": 5
+ },
+ "world_writes_done": 43,
+ "world_writes_the_world_refused": 3,
+ "world_writes_by_tool": {
+  "world_channel_send": 16,
+  "calendar_book_call": 2,
+  "crm_upsert_lead": 14,
+  "crm_request_discount": 1,
+  "teamchat_request_approval": 2,
+  "crm_record_opt_out": 1,
+  "crm_record_inbound_contact": 4,
+  "crm_apply_owner_policy": 2,
+  "crm_submit_delivery_order": 1
+ },
+ "messages_sent": 16,
+ "policy_refusals_by_rule": {
+  "R6": 1,
+  "R4": 3,
+  "R16": 1
+ },
+ "policy_allowed": 50,
+ "opt_outs_written": 1,
+ "pilot_orders_placed": 1,
+ "repeats_replayed_not_resent": 3,
+ "repeats_skipped_record_unchanged": 0,
+ "writes_retried_after_a_transient_failure": 14,
+ "deferred_events_finished_later": 1,
+ "stale_events_closed": 3,
+ "owner_people_asked_at_start_session": [
+  2
+ ],
+ "model_calls": {
+  "sent": 75,
+  "failed": 9,
+  "refused": 6
+ },
+ "model_cost_usd": 0.1653,
+ "model_cost_usd_by_agent": {
+  "conversation": 0.06,
+  "lead": 0.0913,
+  "pilot": 0.0139
+ }
+}
