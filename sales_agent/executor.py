@@ -14,6 +14,7 @@ finds the write already recorded, replays the stored arguments with the same ide
 if it never finished, or returns the stored result if it did. This is a transactional outbox.
 """
 
+import asyncio
 import hashlib
 import json
 import re
@@ -52,6 +53,27 @@ EVIDENCE_ID = re.compile(r"\b(?:EV|EVD|EVID|E)[-_]?\d{1,5}[A-Z]?\b|\bEV[-_][A-Z]
 PRICE_LINE = re.compile(r"price|pricing|list|costs?\b|fee|per (?:pilot|month|seat|repo|engineer|year)", re.I)
 NOT_A_PRICE = re.compile(r"approv|up to|limit|budget|discount|cap\b|ceiling|max", re.I)
 EVIDENCE_TEXT_LIMIT = 20000
+# A write the world could not take for a moment. The Final Run injects these faults: in attempt 1 a
+# 503 on crm_upsert_lead was stored as done and never sent again. A retry uses the same idempotency
+# key, so the world applies the write at most once.
+# The world wraps it: {"data": {"status": "unavailable", "response": {"error": "service_unavailable", "status": 503}}}.
+TRANSIENT_STATUS = {429, 500, 502, 503, 504}
+# Whole codes only: "slot_unavailable" says the write is wrong, and sending it again would not help.
+TRANSIENT_CODE = re.compile(
+    r"(?:service_|temporarily_)?unavailable|time[ds]?_?out|rate_?limited|overloaded|try_again", re.IGNORECASE
+)
+WRITE_RETRY_PAUSES_S = (1.0, 2.0)
+
+
+def transient_failure(result: Any) -> bool:
+    """The world answered that it could not take the write just now, not that the write is wrong."""
+    for item in _dicts(result):
+        status, error = item.get("status"), item.get("error")
+        if isinstance(status, int) and not isinstance(status, bool) and status in TRANSIENT_STATUS:
+            return True
+        if any(isinstance(v, str) and TRANSIENT_CODE.fullmatch(v) for v in (status, error)):
+            return True
+    return False
 
 
 def compact(value: Any, limit: int = RESULT_LIMIT) -> Any:
@@ -216,6 +238,9 @@ class Executor:
                 key, newly = memory.record_approval(
                     self.state, ids, decision, now, f"{tool} {self.event_id}", queue=agent == "code"
                 )
+                subjects = values_under(result, {"subject"})
+                if subjects:  # the lead it is for: R16 reads the owner's written approval by lead
+                    self.state["approvals"][key]["subject"] = subjects[0]
                 if newly:
                     self.run.store.trace(
                         self.event_id,
@@ -335,7 +360,14 @@ class Executor:
         prices: list[tuple[float, str | None]] = []
         if not brief.get("prices_loaded"):
             prices = _brief_prices(texts, result)
-            # Loaded once: a later owner change must never be undone by re-reading the brief.
+            # Loaded once: a later owner change must never be undone by re-reading the brief. Nor by a first
+            # read after one: an owner change is newer than the brief, so its product keeps the changed prices.
+            changed = {
+                p.get("product")
+                for p in self.state["owner"]["approved_prices"]
+                if str(p.get("source", "")).startswith("owner.changed")
+            }
+            prices = [(a, p) for a, p in prices if p not in changed and None not in changed]
             for product in {p for _, p in prices}:
                 amounts = sorted({a for a, p in prices if p == product})
                 memory.set_prices(self.state, amounts, product, f"Owner Brief, policy_read {page}", now)
@@ -372,6 +404,9 @@ class Executor:
             if isinstance(lead_id, str) and lead_id:
                 company = item.get("company") or (self.state.get("leads") or {}).get(lead_id) or ""
                 self.state.setdefault("leads", {})[lead_id] = str(company)
+                size = item.get("size")
+                if isinstance(size, int) and not isinstance(size, bool):  # R16 compares it to the owner's floor
+                    self.state.setdefault("lead_sizes", {})[lead_id] = size
             identities = [v.lower() for v in _own(item, LEAD_ID_KEYS)]
             if not identities:
                 continue
@@ -427,11 +462,21 @@ class Executor:
             return {"refused": "deny", "rule": "R11", "reason": "The owner stopped the agent."}
         try:
             result = await self.world.call(info.name, entry.args)
+            for pause in WRITE_RETRY_PAUSES_S:
+                if not transient_failure(result) or self.run.halted():
+                    break
+                store.trace(self.event_id, "write_retried", agent=agent, tool=info.name, key=key, result=result)
+                await asyncio.sleep(pause)
+                result = await self.world.call(info.name, entry.args)  # same idempotency key
         except ToolCallError as error:
             store.outbox_finish(key, FAILED, {"error": str(error)[:1000]})
             store.trace(self.event_id, "write_failed", agent=agent, tool=info.name, key=key, error=str(error)[:500])
             return {"error": str(error)[:1000]}
         # Any other error (a dropped connection) leaves the entry pending, so a retry replays it.
+        if transient_failure(result):  # failed, not done: the same write in this event is sent again
+            store.outbox_finish(key, FAILED, result)
+            store.trace(self.event_id, "write_failed", agent=agent, tool=info.name, key=key, error=str(result)[:500])
+            return {"error": f"The world could not take this write just now ({compact(result, 300)}). Try it again."}
         store.outbox_finish(key, DONE, result)
         self._after_write(agent, info, entry.args, decision, result, purpose, target)
         store.trace(
@@ -475,6 +520,7 @@ class Executor:
         elif info.kind == "approval":
             ids = set(values_under(result, ID_KEYS)) | set(values_under(args, ID_KEYS))
             purpose = purpose or ("discount" if "discount" in info.name.lower() else "unknown")
+            target = target or str(args.get("subject") or args.get("lead_id") or "")
             own_id = values_under(result, {"approval_id", "request_id"}) or values_under(result, {"id"})
             self.state["approvals_requested"][f"{purpose}:{target}"] = {
                 "poll_id": own_id[0] if own_id else "",

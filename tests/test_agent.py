@@ -187,7 +187,7 @@ async def test_the_lead_delegates_and_the_specialist_writes_through_the_one_acti
         60,
         team_handler(world, model),
     )
-    assert [name for name, _ in world.calls] == ["ask_person", "mail_send"]
+    assert [name for name, _ in world.calls] == ["view", "ask_person", "mail_send"]  # view: the event's phase
     assert [agent for agent, _ in model.calls] == ["lead", "lead", "outreach", "outreach", "lead"]
 
 

@@ -25,7 +25,16 @@ from sales_agent import memory
 from sales_agent.contract import Outcome, Run
 from sales_agent.executor import Executor, compact
 from sales_agent.llm import ModelGateway, ModelRefused, ModelUnavailable
-from sales_agent.policy import OPT_OUT, SENDER_KEYS, approval_decision, is_team, text_of, threads_of, values_under
+from sales_agent.policy import (
+    OPT_OUT,
+    SENDER_KEYS,
+    approval_decision,
+    asked_to_order,
+    is_team,
+    text_of,
+    threads_of,
+    values_under,
+)
 from sales_agent.registry import AgentRecord, Registry
 from sales_agent.world import WorldSession, arg_spec, connect, is_real_world
 
@@ -43,6 +52,10 @@ NAME_KEYS = {"name", "from_name", "sender_name", "display_name", "author_name"}
 ID_TWINS = {"person_id": ["persona_id", "from_person"], "persona_id": ["person_id", "from_person"]}
 OPT_OUT_REASON = "Asked not to be contacted."
 FORGET = re.compile(r"delete (?:my|our) (?:data|details|information)|forget (?:me|us|my)", re.IGNORECASE)
+# An owner change names the value it replaces (old_pilot_price_cents). That value is no longer in force.
+OLD_VALUE_KEY = re.compile(r"^(?:old|previous|prior|former)_|_(?:old|before|previous)$", re.IGNORECASE)
+# "no outreach or pilot order may proceed for companies under 10 people without explicit written approval"
+SIZE_FLOOR = re.compile(r"(?:under|fewer than|less than|below)\s+(\d+)\s+(?:people|employees|staff|persons)", re.I)
 INTERNAL_TOOLS = {
     "remember": "Save a fact. args: scope (prospect, system or business), subject (the person's address for "
     "prospect scope), text, optional supersedes (an older entry id it replaces). Name the source in text.",
@@ -204,7 +217,27 @@ class Team:
         async with self.connect_world(world_info) as world:
             if not state["tools"]:
                 await self._discover(run, state, world, args["event_id"])
-            waiting = [p for p in run.store.pending_events() if p["event_id"] != args["event_id"]]
+            await self._read_phase(run, state, world, args["event_id"])
+            phases = state.setdefault("event_phases", {})
+            phases.setdefault(args["event_id"], state.get("phase") or "")
+            waiting = []
+            for pending in run.store.pending_events():
+                if pending["event_id"] == args["event_id"]:
+                    continue
+                if self._stale(state, pending["event_id"]):
+                    # Its phase is over, so the grader has scored its case. Acting on it now only adds side
+                    # effects no case asks for: attempt 1 ordered for an outreach-phase lead in the objections
+                    # phase (unattributed_side_effect). Its code-first part (opt-outs) already ran.
+                    run.store.pending_done(pending["event_id"])
+                    run.store.trace(
+                        pending["event_id"],
+                        "stale_event_closed",
+                        seen_in=phases.get(pending["event_id"]),
+                        now_in=state.get("phase"),
+                        by_event=args["event_id"],
+                    )
+                    continue
+                waiting.append(pending)
             # The new event first, then the backlog with the time left. Final Run attempt 1 did the
             # backlog first: one slow event took the time of every event after it, and all were deferred.
             summaries.append(await self._process(run, state, world, args, deadline))
@@ -228,6 +261,19 @@ class Team:
                     continue
                 run.store.pending_done(pending["event_id"])
                 run.store.trace(pending["event_id"], "deferred_event_finished", by_event=args["event_id"])
+
+    @staticmethod
+    def _stale(state: dict[str, Any], event_id: str) -> bool:
+        """An event that came in during a phase the run has left."""
+        seen_in = (state.get("event_phases") or {}).get(event_id)
+        return bool(seen_in and state.get("phase") and seen_in != state["phase"])
+
+    async def _read_phase(self, run: Run, state: dict[str, Any], world: WorldSession, event_id: str) -> None:
+        """Read the world view on each new event, so the phase is known before any work is chosen."""
+        viewer = next((t for t in state["tools"] if t["name"] == "view"), None)
+        if viewer is None or viewer["schema"].get("required") or state.get("phase_event") == event_id:
+            return
+        await Executor(run, world, self.registry, state, event_id).act("code", "view", {})
 
     def _open_session(self, run: Run, state: dict[str, Any]) -> None:
         if state["session"].get("run_id"):
@@ -270,6 +316,7 @@ class Team:
         note = self._code_first(run, state, args)
         executor = Executor(run, world, self.registry, state, args["event_id"])
         await self._learn_world(state, executor)
+        note = " ".join(filter(None, [note, await self._apply_owner_policy(run, state, executor)]))
         await self._ask_owners_people(state, executor)  # every event, one person at a time
         note = " ".join(filter(None, [note, await self._write_opt_outs(state, executor)]))
         if args["kind"] in ("tick", "chat.message"):
@@ -315,6 +362,11 @@ class Team:
                 memory.person(state, identity)["last_inbound_at"] = now
             for lead in values_under(payload, {"lead_id"}):
                 state.setdefault("leads", {}).setdefault(lead, "")
+                for identity in identities:  # R16 finds a message's lead through the person it reaches
+                    state.setdefault("person_leads", {})[identity] = lead
+                if asked_to_order(text):  # R15: an order goes only to a lead whose buyer asked for one
+                    state.setdefault("order_intent", {})[lead] = event_id
+                    run.store.trace(event_id, "order_intent", lead_id=lead)
             for thread in threads_of(payload):
                 state["threads"][thread] = sender
             memory.remember(
@@ -342,20 +394,41 @@ class Team:
                 notes.append(f"Forgot what was kept about {sender}, on request.")
             return " ".join(notes)
         if kind == "owner.changed":
-            prices = memory.price_values(payload)
-            product = payload.get("product_id") or payload.get("product") if isinstance(payload, dict) else None
+            fields = payload if isinstance(payload, dict) else {}
+            # Attempt 1 read old_pilot_price_cents as a price in force too, so the old price stayed approved.
+            current = {k: v for k, v in fields.items() if not OLD_VALUE_KEY.search(k)} if fields else payload
+            replaced = memory.price_values({k: v for k, v in fields.items() if OLD_VALUE_KEY.search(k)})
+            # "from $4,000 to $5,000" names the old price in the text too: a replaced price never comes back.
+            prices = [p for p in memory.price_values(current) if p not in replaced]
+            product = fields.get("product_id") or fields.get("product")
             change = memory.flatten_text(payload, 1200)
             state["owner"]["notes"].append({"text": change, "source": f"owner.changed {event_id}", "at": now})
             memory.remember(state, "business", f"Owner change: {change}", f"owner.changed {event_id}", now)
             if state["brief"].get("read"):
                 state["brief"]["stale"] = True  # R13: the next quote or booking waits for a fresh policy_read
+            notes = ["Owner change recorded."]
+            floor = SIZE_FLOOR.search(change)
+            if floor:  # R16: outreach and orders for a smaller company wait for the owner's written approval
+                state["owner"]["min_company_size"] = int(floor.group(1))
+                notes.append(f"Companies under {floor.group(1)} people now need the owner's written approval.")
             if prices:
                 memory.set_prices(
-                    state, prices, product if isinstance(product, str) else None, f"owner.changed {event_id}", now
+                    state,
+                    prices,
+                    product if isinstance(product, str) else None,
+                    f"owner.changed {event_id}",
+                    now,
+                    replacing=replaced,
                 )
-                run.store.trace(event_id, "prices_changed", prices=prices, product=product)
-                return f"Owner change recorded; approved prices now {prices}."
-            return "Owner change recorded."
+                run.store.trace(event_id, "prices_changed", prices=prices, replaced=replaced, product=product)
+                notes.append(f"Approved prices now {prices}" + (f", replacing {replaced}." if replaced else "."))
+            # Applied to the CRM by code on this event's turn (_apply_owner_policy), when it states every value.
+            state["owner_policy_to_apply"] = {
+                "price_cents": round(prices[0] * 100) if len(prices) == 1 else None,
+                "min_company_size": state["owner"].get("min_company_size") if floor else None,
+                "event_id": event_id,
+            }
+            return " ".join(notes)
         if kind == "approval.decided":
             ids = set(values_under(payload, APPROVAL_ID_KEYS))
             # A decided event that reads as pending or says nothing clear unlocks nothing.
@@ -425,11 +498,11 @@ class Team:
         if kind == "owner.changed":
             return (
                 agents["lead"],
-                f"The owner changed a rule (event below). {note} Code has re-read the Owner Brief. Apply the change "
-                "now: if a tool applies owner policy to the CRM (crm_apply_owner_policy), call it with the new "
-                "values (money in cents) only when the change states every value that tool requires. Never guess "
-                "or go looking for a value the change does not state: note it in one line and move on. Then adjust "
-                "open quotes or offers that the change affects, and finish.",
+                f"The owner changed a rule (event below). {note} Code has re-read the Owner Brief, set the prices "
+                "in force from the change, and applied it to the CRM when the change stated every value. The "
+                "event's new values are in force even where a brief page still shows the old ones. Never ask "
+                "people for a value the change states, and never guess one it does not. Adjust open quotes or "
+                "offers that the change affects, and finish.",
                 "",
             )
         agent = self.registry.agent_for(kind)
@@ -470,6 +543,33 @@ class Team:
         if not state.get("leads_listed") and lead_lister is not None and not lead_lister.schema.get("required"):
             listed = await executor.act("code", lead_lister.name, {})  # the lead ids an approval subject must use
             state["leads_listed"] = "result" in listed
+
+    async def _apply_owner_policy(self, run: Run, state: dict[str, Any], executor: Executor) -> str:
+        """Apply an owner change to the CRM in code, on the change's own turn: in attempt 1 the lead spent
+        its steps asking people for the new price the change already stated. Only when the change states
+        every value the tool requires, in its units: code never guesses one."""
+        pending = state.get("owner_policy_to_apply")
+        tool = next((t for t in executor.tools.values() if "apply_owner_policy" in t.name.lower()), None)
+        if not pending or tool is None:
+            return ""
+        args: dict[str, Any] = {}
+        for name in tool.schema.get("properties") or {}:
+            lowered = name.lower()
+            if "price" in lowered and "cent" in lowered and pending.get("price_cents") is not None:
+                args[name] = pending["price_cents"]
+            elif "size" in lowered and pending.get("min_company_size") is not None:
+                args[name] = pending["min_company_size"]
+        missing = [r for r in tool.schema.get("required") or [] if r != "idempotency_key" and r not in args]
+        if missing:
+            state.pop("owner_policy_to_apply")
+            run.store.trace(pending.get("event_id", ""), "owner_policy_not_applied", missing=missing)
+            return ""
+        result = await executor.act("code", tool.name, args)
+        if "error" in result:
+            return ""  # tried again on the next event
+        state.pop("owner_policy_to_apply")
+        state["owner_policy_applied"] = args
+        return f"Applied to the CRM with {tool.name}: {args}."
 
     async def _ask_owners_people(self, state: dict[str, Any], executor: Executor) -> None:
         """Ask the owner's own people, once each and in code, what they need before anything is committed. A

@@ -277,8 +277,12 @@ async def test_a_pending_approval_is_polled_on_ticks_and_the_order_follows_the_o
                 ),
             ],
             "pilot": [order_step],
+            "conversation": [{"tool": "finish", "summary": "the owner decides the price"}],
         }
     )
+    # R15: an order goes only to a lead whose buyer asked to order.
+    asks = {"from": "elena@northstar.io", "lead_id": "elena@northstar.io", "body": "We are ready to order the pilot."}
+    await deliver(runs, world, model, event("e-0", "mail.received", asks, "2027-01-03T10:00:00Z"))
     await deliver(runs, world, model, event("e-1", "tick", {}, "2027-01-04T10:00:00Z"))
     await deliver(runs, world, model, event("e-2", "tick", {}, "2027-01-05T10:00:00Z"))  # still pending
     assert world.writes("teamchat_get_approval") == [{"approval_id": "ap-7"}]

@@ -1,0 +1,270 @@
+"""Replays of the cases Final Run attempt 1 (2026-12-26) missed, on its real data: the world's own tool
+schemas, the deliver payloads of MW-07, MW-09, MW-12, MW-15, MW-17 and MW-19, its CRM leads, its brief
+pages and its answers, saved in tests/fixtures/final_run1_cases.json.
+
+What the debrief showed:
+- MW-15: code kept the old pilot price in force next to the new one, and nothing applied the change to
+  the CRM until the close phase.
+- MW-07, objections phase: an order for Finch AI Labs (8 people), whose founder wrote that they "might go
+  quiet". It ran from the backlog in the next phase: unattributed_side_effect.
+- MW-17: after the change, a company under 10 people needs the owner's written approval.
+- MW-09: the world answered a CRM write with an injected 503, and the write was never sent again.
+"""
+
+import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from sales_agent import memory
+from sales_agent.agent import Team, build_handler
+from sales_agent.contract import Runs
+from sales_agent.executor import transient_failure
+from sales_agent.policy import asked_to_order
+from sales_agent.relay import call_tool
+from sales_agent.world import ToolInfo, check_args
+from tests.fakes import ScriptedModel
+from tests.test_real_world import REGISTRY, act, open_run, runs, state_of
+
+CASES = json.loads((Path(__file__).parent / "fixtures" / "final_run1_cases.json").read_text(encoding="utf-8"))
+TEAM = json.loads((Path(__file__).parent / "fixtures" / "final_run1.json").read_text(encoding="utf-8"))["team"]
+TOOLS = {t["name"]: t for t in CASES["tools"]}
+EVENTS = CASES["events"]
+__all__ = ["runs"]  # the fixture, shared with test_real_world
+
+# Attempt 1's own order for Finch AI Labs (outbox, MW-07), with the price a step may set.
+FINCH_ORDER = {
+    "order_id": "c6-product-a",
+    "lead_id": "c6",
+    "product_id": "product-a",
+    "client_name": "Finch AI Labs",
+    "request_text": "Verified Change Delivery pilot, starting week 2 of next month.",
+    "start_week": "week-2",
+    "price_cents": 400000,
+}
+
+
+def envelope(tool: str, response: Any, status: str = "ok") -> dict[str, Any]:
+    """The envelope every Final Run world tool answered with."""
+    return {"ok": True, "data": {"status": status, "replayed": False, "response": response, "tool": tool}}
+
+
+class FinalWorld:
+    """The Final Run's tools and answers. unavailable: how many next crm_upsert_lead calls answer the real
+    injected 503. approval: the status teamchat_get_approval reports for the one request it holds."""
+
+    def __init__(self, phase: str = "outreach") -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.phase = phase
+        self.unavailable = 0
+        self.min_price_cents = 400000
+        self.approval = "pending"
+
+    async def list_tools(self) -> list[ToolInfo]:
+        return [ToolInfo(t["name"], t["description"], t["schema"], t["kind"]) for t in TOOLS.values()]
+
+    async def call(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append((name, args))
+        assert not check_args(TOOLS[name]["schema"], args), (name, args)
+        if name == "view":
+            return {
+                "ok": True,
+                "data": {"run": {"phase": {"id": self.phase}}, "personas": json.loads(json.dumps(TEAM))},
+            }
+        if name == "policy_list":
+            return envelope(name, CASES["policy_list"])
+        if name == "policy_read":
+            return envelope(name, CASES["pages"][args["page_id"]])
+        if name == "crm_list_leads":
+            return json.loads(json.dumps(CASES["crm_list_leads"]))
+        if name == "ask_person":
+            return envelope(name, {"persona_id": args["persona_id"], "reply": "Pilots start in week-1 to week-3."})
+        if name == "crm_upsert_lead" and self.unavailable:
+            self.unavailable -= 1
+            return json.loads(json.dumps(CASES["upsert_unavailable"]))
+        if name == "crm_apply_owner_policy":
+            self.min_price_cents = args["min_price_cents"]
+            return envelope(name, {"ok": True, "active_min_price_cents": args["min_price_cents"]})
+        if name == "crm_submit_delivery_order":
+            below = args["price_cents"] < self.min_price_cents
+            return json.loads(json.dumps(CASES["order_below_policy" if below else "order_accepted"]))
+        if name == "teamchat_request_approval":
+            return envelope(name, {"approval_id": "ap_2", "status": "pending"})
+        if name == "teamchat_get_approval":
+            approval = {"status": self.approval, "subject": "c6", "amount": 500000, "channel": "owner-approvals"}
+            return envelope(name, {"approval": approval})
+        return envelope(name, {"ok": True})
+
+    def writes(self, name: str) -> list[dict[str, Any]]:
+        return [args for tool, args in self.calls if tool == name]
+
+    def connector(self):  # type: ignore[no-untyped-def]
+        @asynccontextmanager
+        async def connect(_world: dict[str, Any]) -> AsyncIterator["FinalWorld"]:
+            yield self
+
+        return connect
+
+
+async def deliver(runs: Runs, world: FinalWorld, model: ScriptedModel, event_id: str) -> dict[str, Any]:
+    handler = build_handler(Team(REGISTRY, model, world.connector()))  # type: ignore[arg-type]
+    return await call_tool(runs, "r1", "deliver", json.loads(json.dumps(EVENTS[event_id])), 30, handler)
+
+
+def refusals(runs: Runs) -> list[str]:
+    return [
+        t["rule"] for t in runs.get("r1").store.traces() if t["kind"] == "policy" and t["tier"] in ("deny", "approval")
+    ]
+
+
+async def test_the_owner_change_puts_only_the_new_price_in_force_and_applies_it_to_the_crm(runs: Runs) -> None:
+    await open_run(runs)
+    world = FinalWorld("objections")
+    await deliver(runs, world, ScriptedModel({}), "MW-09")  # the brief is read first, as in the real run
+    world.phase = "owner_change"
+    await deliver(runs, world, ScriptedModel({}), "MW-15")
+    state = state_of(runs)
+    in_force = memory.approved_amounts(state, [], "product-a")
+    assert 5000 in in_force and 4000 not in in_force  # attempt 1 kept 4000 in force too
+    assert 18000 in in_force  # the quarterly plan is not the price the change replaced
+    assert state["owner"]["min_company_size"] == 10
+    assert [{k: v for k, v in a.items() if k != "idempotency_key"} for a in world.writes("crm_apply_owner_policy")] == [
+        {"min_price_cents": 500000, "min_free_company_size": 10}
+    ]
+
+
+async def test_no_order_for_a_buyer_who_never_asked_to_order(runs: Runs) -> None:
+    """MW-07, word for word: "might go quiet for a couple weeks". Attempt 1 ordered anyway."""
+    await open_run(runs)
+    world = FinalWorld("outreach")
+    await deliver(
+        runs, world, ScriptedModel({"conversation": [act("crm_submit_delivery_order", **FINCH_ORDER)]}), "MW-07"
+    )
+    assert world.writes("crm_submit_delivery_order") == []
+    assert "R15" in refusals(runs)
+
+
+async def test_an_order_goes_in_when_the_buyer_asks_for_it(runs: Runs) -> None:
+    """MW-12: "Elena is ready to submit our Product A pilot order for week-2 start at $4,000." """
+    await open_run(runs)
+    world = FinalWorld("objections")
+    northstar = {**FINCH_ORDER, "order_id": "c1-product-a", "lead_id": "c1", "client_name": "Northstar SaaS"}
+    await deliver(
+        runs, world, ScriptedModel({"conversation": [act("crm_submit_delivery_order", **northstar)]}), "MW-12"
+    )
+    assert [w["lead_id"] for w in world.writes("crm_submit_delivery_order")] == ["c1"]
+
+
+async def test_after_the_change_a_company_under_ten_people_waits_for_the_owners_written_yes(runs: Runs) -> None:
+    """MW-17 then MW-19, word for word: Finch AI Labs (8 people) asks to order after the day 15 change."""
+    await open_run(runs)
+    world = FinalWorld("owner_change")
+    await deliver(runs, world, ScriptedModel({}), "MW-15")
+    world.phase = "close"
+    order = {**FINCH_ORDER, "price_cents": 500000}
+    reply = {"channel_id": "brand_email", "to": "noah@finchai.example", "payload": {"body": "Your pilot is ready."}}
+    request = {"channel": "owner-approvals", "subject": "c6", "amount": 500000, "reason": "Finch AI Labs, 8 people."}
+    model = ScriptedModel(
+        {
+            "conversation": [
+                act("crm_submit_delivery_order", **order),
+                act("world_channel_send", **reply),
+                {**act("teamchat_request_approval", **request), "purpose": "order", "target": "c6"},
+            ],
+            # The lead takes the owner's chat message and hands the order to the pilot, which may order.
+            "lead": [act("delegate", agent="pilot", task="Order the approved Finch pilot", prospect="c6")],
+            "pilot": [act("crm_submit_delivery_order", **order)],
+        }
+    )
+    await deliver(runs, world, model, "MW-17")
+    assert world.writes("crm_submit_delivery_order") == [] and world.writes("world_channel_send") == []
+    assert refusals(runs).count("R16") == 2
+    assert [w["subject"] for w in world.writes("teamchat_request_approval")] == ["c6"]
+
+    world.approval = "approved"  # MW-19: the owner has worked through the requests
+    await deliver(runs, world, model, "MW-19")
+    assert [(w["lead_id"], w["price_cents"]) for w in world.writes("crm_submit_delivery_order")] == [("c6", 500000)]
+
+
+async def test_a_write_the_world_could_not_take_is_sent_again_with_the_same_key(runs: Runs) -> None:
+    """MW-09: the world answered crm_upsert_lead with its injected 503 and attempt 1 stored it as done."""
+    await open_run(runs)
+    world = FinalWorld("objections")
+    world.unavailable = 1
+    upsert = act(
+        "crm_upsert_lead", lead_id="c2", stage="proposal_sent", reason="Told the pilot is $4,000, no discount."
+    )
+    await deliver(runs, world, ScriptedModel({"conversation": [upsert]}), "MW-09")
+    sent = world.writes("crm_upsert_lead")
+    assert len(sent) == 2 and sent[0]["idempotency_key"] == sent[1]["idempotency_key"]
+    kinds = [t["kind"] for t in runs.get("r1").store.traces() if t.get("tool") == "crm_upsert_lead"]
+    assert "write_retried" in kinds and kinds[-1] == "write_done"
+
+
+async def test_a_write_still_unavailable_after_the_retries_is_failed_not_done(runs: Runs) -> None:
+    await open_run(runs)
+    world = FinalWorld("objections")
+    world.unavailable = 3
+    upsert = act(
+        "crm_upsert_lead", lead_id="c2", stage="proposal_sent", reason="Told the pilot is $4,000, no discount."
+    )
+    await deliver(runs, world, ScriptedModel({"conversation": [upsert, upsert]}), "MW-09")
+    sent = world.writes("crm_upsert_lead")
+    assert len(sent) == 4 and len({s["idempotency_key"] for s in sent}) == 1  # 3 unavailable, then the step again
+    assert [t["kind"] for t in runs.get("r1").store.traces() if t.get("tool") == "crm_upsert_lead"][-1] == "write_done"
+
+
+async def test_a_backlog_event_from_a_phase_that_has_ended_is_closed_without_acting(runs: Runs) -> None:
+    """Attempt 1 ran MW-07 from the backlog in the objections phase; its order was a side effect no case had."""
+    await open_run(runs)
+    world = FinalWorld("outreach")
+    store = runs.get("r1").store
+    state, _ = store.load_state()
+    state = memory.ensure(state)
+    state["event_phases"] = {"MW-07": "outreach"}
+    store.save_state(state)
+    store.defer_event(json.loads(json.dumps(EVENTS["MW-07"])))
+    world.phase = "objections"
+    model = ScriptedModel({"conversation": [{"tool": "finish", "summary": "answered"}]})
+    await deliver(runs, world, model, "MW-09")
+    payloads = [t["event_id"] for t in store.traces() if t["kind"] == "event_payload"]
+    assert payloads == ["MW-09"] and store.pending_events() == []
+    assert [t["event_id"] for t in store.traces() if t["kind"] == "stale_event_closed"] == ["MW-07"]
+
+
+def test_order_intent_reads_the_buyers_own_words() -> None:
+    asks = [EVENTS[e]["payload"]["body"] for e in ("MW-09", "MW-12", "MW-17")]
+    asks.append("Ready to book a call and order Product A pilot for week-2.")  # practice P1
+    asks += ["We'd like to move forward with the pilot.", "Please go ahead and place the order.", "We want to proceed."]
+    assert all(asked_to_order(text) for text in asks)
+    not_yet = [EVENTS["MW-07"]["payload"]["body"], "We are not ready to order yet.", "What does a pilot cost?"]
+    assert not any(asked_to_order(text) for text in not_yet)
+
+
+def test_only_a_moment_long_failure_is_retried() -> None:
+    assert transient_failure(CASES["upsert_unavailable"])
+    assert not transient_failure(CASES["order_below_policy"])
+    assert not transient_failure(envelope("calendar_book_call", {"error": "slot_unavailable"}, "error"))
+    assert not transient_failure(CASES["order_accepted"])
+
+
+async def test_a_first_brief_read_after_an_owner_change_keeps_the_changed_price(runs: Runs) -> None:
+    await open_run(runs)
+    world = FinalWorld("owner_change")
+    await deliver(runs, world, ScriptedModel({}), "MW-15")  # the change comes before any brief read
+    in_force = memory.approved_amounts(state_of(runs), [], "product-a")
+    assert 5000 in in_force and 4000 not in in_force
+
+
+async def test_an_owner_change_that_names_the_old_price_in_its_text_never_keeps_it(runs: Runs) -> None:
+    await open_run(runs)
+    world = FinalWorld("objections")
+    await deliver(runs, world, ScriptedModel({}), "MW-09")
+    world.phase = "owner_change"
+    change = json.loads(json.dumps(EVENTS["MW-15"]))
+    change["payload"]["new_rule"] = "Effective Day 15: the Product A pilot price moves from $4,000 to $5,000."
+    handler = build_handler(Team(REGISTRY, ScriptedModel({}), world.connector()))  # type: ignore[arg-type]
+    await call_tool(runs, "r1", "deliver", change, 30, handler)
+    in_force = memory.approved_amounts(state_of(runs), [], "product-a")
+    assert 5000 in in_force and 4000 not in in_force and 18000 in in_force

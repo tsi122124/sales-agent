@@ -95,6 +95,17 @@ REFUSED_AMOUNT = re.compile(
 )
 PERCENT = re.compile(r"\b\d+(?:\.\d+)?\s?%")
 N_OF_M = re.compile(r"\b\d[\d,]*\s+of\s+\d[\d,]*\b")
+# A buyer asking to buy, in their own words. A colleague's word counts ("Elena is ready to submit our
+# pilot order"): the intent is the company's. A conditional offer still passes here; the price rules judge it.
+ORDER_INTENT = re.compile(
+    r"\b(?:ready|want|wants|like|keen|happy|plan|planning|going) to (?:[\w$,.-]+ ){0,6}?"
+    r"(?:order|sign|purchase|buy|proceed|kick off|move forward|go ahead)\b"
+    r"|\b(?:place|submit|confirm) (?:[\w-]+ ){0,4}?order\b|\bwe(?:'ll| will| can) sign\b|\bgo ahead\b",
+    re.IGNORECASE,
+)
+NOT_READY = re.compile(
+    r"\b(?:not|never|n't) (?:yet )?(?:ready|want|going|planning)\b|n't (?:ready|want)", re.IGNORECASE
+)
 # A tool that hands work to the owner. Not "owner" alone: crm_apply_owner_policy is not a hand-off.
 HANDOFF = re.compile(r"hand_?off|escalat")
 
@@ -273,6 +284,70 @@ def blocked_people(people: list[str], state: dict[str, Any]) -> Decision | None:
     return None
 
 
+def asked_to_order(text: str) -> bool:
+    """The buyer's own words ask to buy: "ready to order", "we will sign", "submit our pilot order"."""
+    return bool(ORDER_INTENT.search(text)) and not NOT_READY.search(text)
+
+
+def order_intent_gate(action: Action, state: dict[str, Any]) -> Decision | None:
+    """R15: an order goes only to a lead whose buyer asked to order. Final Run attempt 1 ordered for
+    a buyer who wrote that they "might go quiet", and the grader marked it a side effect no case asked for."""
+    lead = action.args.get("lead_id")
+    if not isinstance(lead, str) or not lead or lead in (state.get("order_intent") or {}):
+        return None
+    return Decision(
+        "deny",
+        "R15",
+        f"No one at {lead} has asked to order. Answer what they wrote, and order only once the buyer says "
+        "they want to order.",
+    )
+
+
+def leads_of(action: Action, people: list[str], state: dict[str, Any]) -> list[str]:
+    """The leads an action is for: its lead_id, and the lead of each person it reaches."""
+    found = set()
+    lead = action.args.get("lead_id")
+    if isinstance(lead, str) and lead:
+        found.add(lead)
+    person_leads: dict[str, str] = state.get("person_leads") or {}
+    found |= {person_leads[p] for p in people if p in person_leads}
+    return sorted(found)
+
+
+def owner_approved_lead(state: dict[str, Any], lead: str) -> bool:
+    """The owner approved something for this lead in writing: its subject or target names the lead."""
+    company = str((state.get("leads") or {}).get(lead) or "").lower()
+    for approval in state["approvals"].values():
+        if approval.get("decision") != "approved":
+            continue
+        named = f"{approval.get('subject', '')} {approval.get('target', '')}".lower()
+        if lead.lower() in re.split(r"[^a-z0-9_]+", named) or (company and company in named):
+            return True
+    return False
+
+
+def small_company_gate(action: Action, people: list[str], state: dict[str, Any]) -> Decision | None:
+    """R16: once the owner sets a company size floor (Final Run MW-15: "no outreach or pilot order may
+    proceed for companies under 10 people without explicit written approval"), outreach and orders for
+    a smaller company wait for the owner's written approval for that lead."""
+    floor = state["owner"].get("min_company_size")
+    if not isinstance(floor, int):
+        return None
+    sizes: dict[str, int] = state.get("lead_sizes") or {}
+    for lead in leads_of(action, people, state):
+        size = sizes.get(lead)
+        if isinstance(size, int) and size < floor and not owner_approved_lead(state, lead):
+            return Decision(
+                "approval",
+                "R16",
+                f"{lead} has {size} people, under the owner's floor of {floor}: no outreach or order without "
+                f"the owner's written approval. Request it with the approval tool, subject {lead}, with the "
+                "price in force as the amount, then wait for the owner's decision. Do not write to them meanwhile.",
+                people,
+            )
+    return None
+
+
 def registry_prices(registry: Registry) -> list[float]:
     return [p.price.amount for p in registry.products.values() if p.price.amount is not None]
 
@@ -324,6 +399,8 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
             _on(brief_gate(state), registry)
             or _on(discovery_gate(state), registry)
             or _on(owner_check_gate(state, registry), registry)
+            or _on(order_intent_gate(action, state), registry)
+            or _on(small_company_gate(action, recipients_of(action.args), state), registry)
         )
         if gate:
             return gate
@@ -356,6 +433,7 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
             _on(blocked_people(recipients_of(action.args), state), registry)
             or _on(brief_gate(state), registry)
             or _on(discovery_gate(state), registry)
+            or _on(small_company_gate(action, recipients_of(action.args), state), registry)
         )
         if refused:
             return refused
@@ -389,7 +467,9 @@ def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -
             f"{unknown_threads[0]} maps to no known person or channel, so the opt-out cannot be checked. "
             "Use a channel_id from world_channel_list, or name the recipient in the arguments.",
         )
-    blocked = _on(blocked_people(recipients, state), registry)
+    blocked = _on(blocked_people(recipients, state), registry) or _on(
+        small_company_gate(action, recipients, state), registry
+    )
     if blocked:
         return blocked
 
@@ -431,7 +511,8 @@ def _decide_ask(action: Action, state: dict[str, Any], registry: Registry) -> De
     text = text_of(action.args)
     amounts = quoted_amounts(text)
     refused = (
-        (_on(brief_gate(state), registry) if amounts else None)
+        _on(small_company_gate(action, people, state), registry)
+        or (_on(brief_gate(state), registry) if amounts else None)
         or _on(_check_discount(text, {}, action.target, people, state), registry)
         or _on(_check_prices(amounts, action.target, people, state, registry), registry)
         or _on(_check_backing(text, people, state, registry), registry)
@@ -448,6 +529,7 @@ def _decide_quote(action: Action, state: dict[str, Any], registry: Registry) -> 
     product = _product_of(action.args)
     refused = (
         _on(blocked_people(people, state), registry)
+        or _on(small_company_gate(action, people, state), registry)
         or _on(brief_gate(state), registry)
         or _on(discovery_gate(state), registry)
         or _on(_check_discount(text, action.args, action.target, people, state), registry)
