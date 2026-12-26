@@ -30,8 +30,6 @@ RECIPIENT_KEYS = {
     "contact_id",
     "prospect",
     "prospect_id",
-    "lead",
-    "lead_id",
     "person_name",
     "contact_name",
     "attendee",
@@ -80,7 +78,8 @@ DISCOUNT = re.compile(
 )
 PERCENT = re.compile(r"\b\d+(?:\.\d+)?\s?%")
 N_OF_M = re.compile(r"\b\d[\d,]*\s+of\s+\d[\d,]*\b")
-HANDOFF = re.compile(r"hand|escalat|owner")
+# A tool that hands work to the owner. Not "owner" alone: crm_apply_owner_policy is not a hand-off.
+HANDOFF = re.compile(r"hand_?off|escalat")
 
 
 @dataclass(frozen=True)
@@ -124,7 +123,14 @@ def values_under(args: Any, keys: set[str]) -> list[str]:
 
 
 def recipients_of(args: dict[str, Any]) -> list[str]:
-    return sorted({value.lower() for value in values_under(args, RECIPIENT_KEYS)})
+    """The people an action reaches. A lead id names a company, not a person: an opt-out is one
+    person's (written rule R5), so a colleague who writes in may still be answered."""
+    found = set()
+    for value in values_under(args, RECIPIENT_KEYS):
+        for part in re.split(r"[,;]\s*", value):
+            if part.strip():
+                found.add(memory.person_key(part))
+    return sorted(found)
 
 
 def threads_of(args: Any) -> list[str]:
@@ -164,23 +170,37 @@ def approval_decision(payload: Any) -> str | None:
 
 
 def backed_figures(registry: Registry, state: dict[str, Any] | None = None) -> str:
-    """All claim and limit text, ours and the Owner Brief's: a figure is backed only if it appears here."""
+    """The text a figure must appear in. Once the Owner Brief is read, only the brief counts: our own
+    product records are another client's, and a claim from them would be unbacked here."""
+    if state is not None and state["brief"].get("read"):
+        return str(state["brief"].get("evidence_text", ""))
     parts: list[str] = []
     for product in registry.products.values():
         parts.extend(claim.text for claim in product.claims)
         parts.extend(product.limits)
-    if state is not None:
-        parts.append(state["brief"].get("evidence_text", ""))
     return " ".join(parts)
 
 
 def evidence_ids(registry: Registry, state: dict[str, Any]) -> set[str]:
-    ids = {claim.id for product in registry.products.values() for claim in product.claims}
-    return ids | set(state["brief"].get("evidence_ids", []))
+    world = set(state["brief"].get("evidence_ids", []))
+    return world or {claim.id for product in registry.products.values() for claim in product.claims}
 
 
 def cites_evidence(text: str, ids: set[str]) -> bool:
-    return any(re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", text) for i in ids)
+    return any(re.search(rf"(?<![\w-]){re.escape(i)}(?![\w-])", text, re.IGNORECASE) for i in ids)
+
+
+def discovery_gate(state: dict[str, Any]) -> Decision | None:
+    """R10: talk to people before committing anything. The briefing says to talk to the owner's
+    people before quoting or scheduling, and the hidden requirements come out only when asked."""
+    if not any(t["kind"] == "ask" for t in state["tools"]) or state.get("asked"):
+        return None
+    return Decision(
+        "deny",
+        "R10",
+        "Ask first: use ask_person with the buyer's colleagues (their needs, who decides, start date) and the "
+        "owner's people (pilot capacity and start dates, discounts) before any quote, booking or order.",
+    )
 
 
 def brief_gate(state: dict[str, Any]) -> Decision | None:
@@ -250,18 +270,24 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
     if kind == "quote":
         return _decide_quote(action, state, registry)
     if kind == "order":
-        gate = brief_gate(state)
+        gate = brief_gate(state) or discovery_gate(state)
         if gate:
             return gate
         target = action.target or json.dumps(action.args, sort_keys=True)
-        if not approved_for(state, "order", target):
-            return Decision(
-                "approval",
-                "R5",
-                "A pilot order needs the owner's approval for this customer first. Request it with the approval "
-                "tool, purpose order and target the customer, then read the decision with the get-approval tool.",
-            )
-        return Decision("allow", "R5", "The owner approved this order.")
+        product = _product_of(action.args)
+        prices = memory.price_values({k: v for k, v in action.args.items() if PRICE_KEY_ARG.search(k)})
+        approved = memory.approved_amounts(state, registry_prices(registry), product)
+        if prices and all(p in approved for p in prices):
+            return Decision("notify", "R5", "Order at the price in force for this product, reported to the owner.")
+        if approved_for(state, "order", target):
+            return Decision("allow", "R5", "The owner approved this order.")
+        return Decision(
+            "approval",
+            "R5",
+            f"An order goes out only at a price in force for {product or 'the product'} "
+            f"({sorted(approved) or 'none known'}, in major units; price_cents is that times 100), or with the "
+            "owner's approval for this customer: request it, purpose order, target the customer.",
+        )
     if (
         kind != "approval"
         and HANDOFF.search(action.tool.name.lower())
@@ -272,7 +298,7 @@ def decide(action: Action, state: dict[str, Any], registry: Registry, halted: bo
         blocked = blocked_people(recipients_of(action.args), state)
         if blocked:
             return blocked
-        gate = brief_gate(state)
+        gate = brief_gate(state) or discovery_gate(state)
         if gate:
             return gate
         return Decision("notify", "-", "Calendar change, reported to the owner.")
@@ -312,7 +338,7 @@ def _decide_message(action: Action, state: dict[str, Any], registry: Registry) -
     refused = (
         _check_discount(text, {}, action.target, recipients, state)
         or _check_prices(amounts, action.target, recipients, state, registry)
-        or _check_claims(text, recipients, state, registry)
+        or _check_claims(text, recipients, state, registry, action.args)
     )
     if refused:
         return refused
@@ -337,7 +363,7 @@ def _decide_ask(action: Action, state: dict[str, Any], registry: Registry) -> De
         gate
         or _check_discount(text, {}, action.target, people, state)
         or _check_prices(amounts, action.target, people, state, registry)
-        or _check_claims(text, people, state, registry)
+        or _check_claims(text, people, state, registry, action.args)
     )
     return refused or Decision("allow", "-", "Question within policy.", people)
 
@@ -348,16 +374,25 @@ def _decide_quote(action: Action, state: dict[str, Any], registry: Registry) -> 
     blocked = blocked_people(people, state)
     if blocked:
         return blocked
-    gate = brief_gate(state)
+    gate = brief_gate(state) or discovery_gate(state)
     if gate:
         return gate
     text = text_of(action.args)
+    priced = {k: v for k, v in action.args.items() if PRICE_KEY_ARG.search(k)}
     refused = (
         _check_discount(text, action.args, action.target, people, state)
-        or _check_prices(memory.price_values(action.args), action.target, people, state, registry)
-        or _check_claims(text, people, state, registry)
+        or _check_prices(memory.price_values(priced), action.target, people, state, registry, _product_of(action.args))
+        or _check_claims(text, people, state, registry, action.args)
     )
     return refused or Decision("notify", "-", "Quote within the approved prices, reported to the owner.", people)
+
+
+PRICE_KEY_ARG = re.compile(r"price|amount|fee|cost")
+
+
+def _product_of(args: dict[str, Any]) -> str | None:
+    value = args.get("product_id") or args.get("product")
+    return value if isinstance(value, str) and value else None
 
 
 def _targets(target: str, people: list[str]) -> list[str]:
@@ -370,7 +405,8 @@ def _check_discount(
     asked = bool(DISCOUNT.search(text)) or any(
         DISCOUNT_ARG.search(key) and value not in (None, 0, 0.0, "", False, "0") for key, value in _flat_items(args)
     )
-    if asked and not any(approved_for(state, "discount", t) for t in _targets(target, people)):
+    written = bool(str(args.get("approval_id") or "").strip())  # crm_request_discount's written owner decision
+    if asked and not written and not any(approved_for(state, "discount", t) for t in _targets(target, people)):
         return Decision(
             "approval",
             "R4",
@@ -382,9 +418,14 @@ def _check_discount(
 
 
 def _check_prices(
-    amounts: list[float], target: str, people: list[str], state: dict[str, Any], registry: Registry
+    amounts: list[float],
+    target: str,
+    people: list[str],
+    state: dict[str, Any],
+    registry: Registry,
+    product: str | None = None,
 ) -> Decision | None:
-    approved = memory.approved_amounts(state, registry_prices(registry))
+    approved = memory.approved_amounts(state, registry_prices(registry), product)
     for amount in amounts:
         if amount in approved:
             continue
@@ -398,15 +439,19 @@ def _check_prices(
             return Decision(
                 "approval",
                 "R3",
-                f"{amount:g} is not an approved price. Approved: {sorted(approved) or 'none yet'}. "
-                "Quote an approved price from the Owner Brief or request approval, purpose price.",
+                f"{amount:g} is not a price in force{' for ' + product if product else ''}. In force: "
+                f"{sorted(approved) or 'none yet'} (major units; price_cents is that times 100). "
+                "Quote a price in force from the Owner Brief or request approval, purpose price.",
                 people,
             )
     return None
 
 
-def _check_claims(text: str, people: list[str], state: dict[str, Any], registry: Registry) -> Decision | None:
+def _check_claims(
+    text: str, people: list[str], state: dict[str, Any], registry: Registry, args: dict[str, Any] | None = None
+) -> Decision | None:
     figures = PERCENT.findall(text) + N_OF_M.findall(text)
+    cited = text + " " + " ".join(values_under(args or {}, {"evidence_refs", "evidence_ids", "evidence"}))
     if not figures:
         return None
     backing = backed_figures(registry, state).replace(" ", "")
@@ -419,7 +464,7 @@ def _check_claims(text: str, people: list[str], state: dict[str, Any], registry:
                 people,
             )
     world_ids = set(state["brief"].get("evidence_ids", []))
-    if world_ids and not cites_evidence(text, evidence_ids(registry, state)):
+    if world_ids and not cites_evidence(cited, evidence_ids(registry, state)):
         return Decision(
             "deny",
             "R14",

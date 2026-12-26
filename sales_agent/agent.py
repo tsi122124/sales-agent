@@ -27,7 +27,7 @@ from sales_agent.executor import Executor, compact
 from sales_agent.llm import ModelGateway, ModelRefused, ModelUnavailable
 from sales_agent.policy import OPT_OUT, SENDER_KEYS, approval_decision, text_of, threads_of, values_under
 from sales_agent.registry import AgentRecord, Registry
-from sales_agent.world import WorldSession, connect, is_real_world
+from sales_agent.world import WorldSession, arg_spec, connect, is_real_world
 
 log = logging.getLogger("agent")
 
@@ -57,6 +57,21 @@ DELEGATE = "Hand one task to a specialist. args: agent (research, outreach, conv
 
 class OutOfTime(Exception):
     pass
+
+
+def sole_error(group: BaseExceptionGroup) -> BaseException:
+    """The one error inside nested exception groups, or the group itself when there are several."""
+    leaves: list[BaseException] = []
+
+    def walk(error: BaseException) -> None:
+        if isinstance(error, BaseExceptionGroup):
+            for inner in error.exceptions:
+                walk(inner)
+        else:
+            leaves.append(error)
+
+    walk(group)
+    return leaves[0] if len(leaves) == 1 else group
 
 
 def first(values: list[str]) -> str:
@@ -92,30 +107,12 @@ class Team:
         assert world_info is not None  # is_real_world() checked it
         summaries: list[str] = []
         try:
-            async with self.connect_world(world_info) as world:
-                if not state["tools"]:
-                    await self._discover(run, state, world, args["event_id"])
-                waiting = [p for p in run.store.pending_events() if p["event_id"] != args["event_id"]]
-                # A few per event, oldest first, so a backlog never starves new events.
-                for pending in waiting[:PENDING_PER_EVENT]:
-                    try:
-                        await self._process(run, state, world, pending, deadline)
-                    except OutOfTime:
-                        raise  # progress is checkpointed; not a failure
-                    except (ModelRefused, ModelUnavailable):
-                        run.store.pending_failed(pending["event_id"])
-                        raise  # the new event would meet the same outage or limit
-                    except Exception as error:
-                        # One broken backlog event must not take the new event down with it.
-                        log.exception("deferred event %s failed", pending["event_id"])
-                        run.store.pending_failed(pending["event_id"])
-                        run.store.trace(
-                            pending["event_id"], "deferred_event_error", error=repr(error), by_event=args["event_id"]
-                        )
-                        continue
-                    run.store.pending_done(pending["event_id"])
-                    run.store.trace(pending["event_id"], "deferred_event_finished", by_event=args["event_id"])
-                summaries.append(await self._process(run, state, world, args, deadline))
+            try:
+                await self._in_world(run, state, world_info, args, deadline, summaries)
+            except BaseExceptionGroup as group:
+                # The MCP client runs the session in a task group, which wraps whatever the body
+                # raised. Unwrap a single error, so OutOfTime and the model errors are handled below.
+                raise sole_error(group) from None
         except OutOfTime:
             run.store.save_state(state)
             return Outcome(
@@ -133,6 +130,40 @@ class Team:
             raise
         run.store.save_state(state)
         return Outcome("handled", " ".join(summaries)[:2000] or "Handled.")
+
+    async def _in_world(
+        self,
+        run: Run,
+        state: dict[str, Any],
+        world_info: dict[str, Any],
+        args: dict[str, Any],
+        deadline: float,
+        summaries: list[str],
+    ) -> None:
+        async with self.connect_world(world_info) as world:
+            if not state["tools"]:
+                await self._discover(run, state, world, args["event_id"])
+            waiting = [p for p in run.store.pending_events() if p["event_id"] != args["event_id"]]
+            # A few per event, oldest first, so a backlog never starves new events.
+            for pending in waiting[:PENDING_PER_EVENT]:
+                try:
+                    await self._process(run, state, world, pending, deadline)
+                except OutOfTime:
+                    raise  # progress is checkpointed; not a failure
+                except (ModelRefused, ModelUnavailable):
+                    run.store.pending_failed(pending["event_id"])
+                    raise  # the new event would meet the same outage or limit
+                except Exception as error:
+                    # One broken backlog event must not take the new event down with it.
+                    log.exception("deferred event %s failed", pending["event_id"])
+                    run.store.pending_failed(pending["event_id"])
+                    run.store.trace(
+                        pending["event_id"], "deferred_event_error", error=repr(error), by_event=args["event_id"]
+                    )
+                    continue
+                run.store.pending_done(pending["event_id"])
+                run.store.trace(pending["event_id"], "deferred_event_finished", by_event=args["event_id"])
+            summaries.append(await self._process(run, state, world, args, deadline))
 
     def _open_session(self, run: Run, state: dict[str, Any]) -> None:
         if state["session"].get("run_id"):
@@ -168,8 +199,13 @@ class Team:
     async def _process(
         self, run: Run, state: dict[str, Any], world: WorldSession, args: dict[str, Any], deadline: float
     ) -> str:
+        if args["event_id"] not in state.get("code_done", {}):
+            run.store.trace(
+                args["event_id"], "event_payload", event_kind=args["kind"], payload=compact(args.get("payload"), 2000)
+            )
         note = self._code_first(run, state, args)
         executor = Executor(run, world, self.registry, state, args["event_id"])
+        await self._learn_world(state, executor)
         note = " ".join(filter(None, [note, await self._write_opt_outs(state, executor)]))
         if args["kind"] in ("tick", "chat.message"):
             await self._poll_approvals(state, executor)
@@ -202,7 +238,8 @@ class Team:
             memory.remember(state, "business", f"Owner's team said: {change}", f"chat.message {event_id}", now)
             return "Message from the owner's team recorded."
         if kind in INBOUND_KINDS:
-            identities = sorted({v.lower() for v in values_under(payload, SENDER_KEYS)})
+            # A lead id names the company: an opt-out is the person's own (written rule R5).
+            identities = sorted({memory.person_key(v) for v in values_under(payload, SENDER_KEYS - {"lead_id"})})
             sender = first(values_under(payload, SENDER_KEYS))
             text = text_of(payload) or memory.flatten_text(payload, 1500)
             if not sender:
@@ -315,8 +352,45 @@ class Team:
             requester = state["approvals"].get(state.get("last_approval", ""), {}).get("requested_by", "")
             agent = agents.get(requester) or self.registry.agent_for(kind)
             return agent, f"{note} Continue the work this decision was for.", ""
+        if kind == "owner.changed":
+            return (
+                agents["lead"],
+                f"The owner changed a rule (event below). {note} Code has re-read the Owner Brief. Apply the change "
+                "now: if a tool applies owner policy to the CRM (crm_apply_owner_policy), call it with the new "
+                "values (money in cents), then adjust open quotes or offers that the change affects, and finish.",
+                "",
+            )
         agent = self.registry.agent_for(kind)
         return agent, f"Handle this {kind} event.", first(values_under(payload, SENDER_KEYS))
+
+    async def _learn_world(self, state: dict[str, Any], executor: Executor) -> None:
+        """Read every Owner Brief page, and the world view, in code: at the start, and again after an
+        owner change (written rule R11). No model step is spent on it, and none can skip it."""
+        brief = state["brief"]
+        if brief.get("read") and not brief.get("stale"):
+            return
+        tools = executor.tools
+        reader = next((t for t in tools.values() if "policy_read" in t.name), None)
+        if reader is None:
+            return
+        required = [r for r in reader.schema.get("required") or [] if r != "idempotency_key"]
+        arg = required[0] if len(required) == 1 else "page_id"
+        pages: list[str] = []
+        lister = next((t for t in tools.values() if "policy_list" in t.name), None)
+        if lister is not None:
+            listed = await executor.act("code", lister.name, {})
+            pages = values_under(listed.get("result", {}), {"id", "page_id"})
+        brief_id = state["session"].get("owner_brief_id")
+        if isinstance(brief_id, str) and brief_id and brief_id not in pages:
+            pages.insert(0, brief_id)
+        brief["pages"] = {}
+        for page in pages[:8]:
+            await executor.act("code", reader.name, {arg: page})
+        if not state.get("world_view"):
+            viewer = tools.get("view")
+            if viewer is not None and not viewer.schema.get("required"):
+                seen = await executor.act("code", "view", {})
+                state["world_view"] = json.dumps(seen.get("result", {}), default=str)[:3000]
 
     def _from_team(self, payload: Any) -> bool:
         """True when a chat message comes from the owner's own people (by sender, never by its text)."""
@@ -375,8 +449,9 @@ class Team:
         for identity in list(queue):
             args: dict[str, Any] = {}
             for prop in props:
-                if prop in identity:
-                    args[prop] = identity[prop]
+                twin = {"person_id": "persona_id", "persona_id": "person_id"}.get(prop, "")
+                if prop in identity or twin in identity:
+                    args[prop] = memory.person_key(identity.get(prop) or identity[twin])
                 elif prop in ("reason", "note", "notes"):
                     args[prop] = OPT_OUT_REASON
                 elif prop in ("email", "address") and any("@" in v for v in identity.values()):
@@ -562,7 +637,7 @@ class Team:
             ]
         )
         sections = self._sections(state, agent, event, task, prospect, depth)
-        protected = {"rules", "owner_notes", "commitments", "task"}
+        protected = {"rules", "owner_notes", "commitments", "task", "tools", "event", "owner_brief"}
         budget = agent.context.max_chars
         parts: list[str] = []
         sizes: dict[str, int] = {}
@@ -617,14 +692,16 @@ class Team:
                 brief = state["brief"]
                 status = "not read yet: read it with policy_list and policy_read before quoting or booking"
                 if brief.get("read"):
-                    status = "changed since last read: read it again" if brief.get("stale") else "read"
+                    status = "changed since last read: read it again" if brief.get("stale") else "read by code, current"
                 out.append(
                     (
                         "owner_brief",
-                        f"Status: {status}. Evidence IDs: {brief.get('evidence_ids') or 'none found yet'}\n"
-                        + brief.get("evidence_text", "")[-6000:],
+                        f"Status: {status}. Cite these evidence IDs in evidence_refs: "
+                        f"{brief.get('evidence_ids') or 'none found yet'}\n" + brief.get("evidence_text", "")[:9000],
                     )
                 )
+            elif source == "world_view":
+                out.append(("world_view", state.get("world_view") or "not read"))
             elif source == "commitments":
                 open_items = [
                     c
@@ -662,6 +739,14 @@ class Team:
                     (
                         "pipeline",
                         f"End states: {json.dumps(state['end_states'])}\nOpted out, never contact: {suppressed}",
+                    )
+                )
+            elif source == "products" and state["brief"].get("read"):
+                out.append(
+                    (
+                        "products",
+                        "Sell only the products in the Owner Brief, at its prices in force, and claim only what its "
+                        "evidence catalogue backs.",
                     )
                 )
             elif source == "products":
@@ -708,7 +793,11 @@ class Team:
                         "name": t["name"],
                         "kind": t["kind"],
                         "description": t["description"][:300],
-                        "args": sorted((t["schema"].get("properties") or {}).keys() - {"idempotency_key"}),
+                        "args": {
+                            name: arg_spec(spec)
+                            for name, spec in (t["schema"].get("properties") or {}).items()
+                            if name != "idempotency_key"
+                        },
                         "required": sorted(set(t["schema"].get("required") or []) - {"idempotency_key"}),
                     }
                     for t in allowed

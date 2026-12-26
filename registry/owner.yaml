@@ -32,7 +32,7 @@ rules:
     scope: product
     enforced_by: code
   - id: R5
-    text: A pilot order is placed only after the owner approves it for that customer.
+    text: A pilot order goes out only at a price in force for that product. Any other price waits for the owner's approval for that customer.
     owner: Tsion
     scope: product
     enforced_by: code
@@ -57,10 +57,10 @@ rules:
     scope: product
     enforced_by: prompt
   - id: R10
-    text: Ask the owner's people about rules that are not in the brief, before the first pilot is proposed.
+    text: Talk to people before committing anything. No quote, booking or order goes out before someone has been asked with ask_person, so the needs and rules the brief does not state come out first.
     owner: Tsion
     scope: business
-    enforced_by: prompt
+    enforced_by: code
   - id: R11
     text: After the owner's stop, the agent makes no more writes and no more model calls.
     owner: Tsion

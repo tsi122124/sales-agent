@@ -37,7 +37,7 @@ from sales_agent.policy import (
 )
 from sales_agent.registry import Registry
 from sales_agent.store import DONE, FAILED
-from sales_agent.world import ToolInfo, WorldSession
+from sales_agent.world import ToolInfo, WorldSession, check_args
 
 RESULT_LIMIT = 3000
 ID_KEYS = {"approval_id", "id", "request_id", "order_id", "message_id", "thread_id"}
@@ -45,6 +45,8 @@ APPROVAL_ID_KEYS = {"approval_id", "id", "request_id"}
 LEAD_ID_KEYS = {"email", "lead_id", "id", "person_id", "persona_id", "contact_id", "address"}
 OPTED_OUT_FLAGS = {"opted_out", "opt_out", "do_not_contact", "unsubscribed", "suppressed", "dnc"}
 OPTED_OUT_STATUS = re.compile(r"opt.?out|do.?not.?contact|unsubscrib|suppress", re.IGNORECASE)
+CATALOGUE_LINE = re.compile(r"^\s*[-*]\s*([a-z0-9][a-z0-9._-]{1,99}):")
+PRODUCT_LINE = re.compile(r"^\s*[-*]\s*(product[a-z0-9._-]*):", re.IGNORECASE)
 EVIDENCE_ID = re.compile(r"\b(?:EV|EVD|EVID|E)[-_]?\d{1,5}[A-Z]?\b|\bEV[-_][A-Z]{2,6}[-_]\d{1,4}\b")
 PRICE_LINE = re.compile(r"price|pricing|list|costs?\b|fee|per (?:pilot|month|seat|repo|engineer|year)", re.I)
 NOT_A_PRICE = re.compile(r"approv|up to|limit|budget|discount|cap\b|ceiling|max", re.I)
@@ -89,6 +91,10 @@ class Executor:
             return {"error": f"no world tool named {tool}"}
         if self.world is None:
             return {"error": "this run has no real world to act in"}
+        problems = check_args(info.schema, args)
+        if problems:
+            self.run.store.trace(self.event_id, "args_rejected", agent=agent, tool=tool, problems=problems)
+            return {"error": "invalid arguments, nothing was sent: " + "; ".join(problems)}
         if not info.is_write:
             if info.kind == "ask":
                 decision = decide(Action(info, args, agent), self.state, self.registry, self.run.halted())
@@ -112,7 +118,9 @@ class Executor:
                 result = await self.world.call(tool, args)
             except ToolCallError as error:  # a refused read goes back to the model, it does not end the event
                 return {"error": str(error)[:1000]}
-            self.run.store.trace(self.event_id, "world_read", agent=agent, tool=tool, args=args)
+            self.run.store.trace(
+                self.event_id, "world_read", agent=agent, tool=tool, args=args, result=compact(result, 1500)
+            )
             learned = (
                 self._after_ask(args, result) if info.kind == "ask" else self._after_read(agent, tool, args, result)
             )
@@ -129,7 +137,7 @@ class Executor:
         now = self.state["session"].get("virtual_now")
         notes: list[str] = []
         if "policy_read" in name:
-            notes.append(self._learn_brief(result, now))
+            notes.append(self._learn_brief(args, result, now))
         if "get_approval" in name:
             decision = approval_decision(result)
             ids = set(values_under(result, APPROVAL_ID_KEYS)) | set(values_under(args, APPROVAL_ID_KEYS))
@@ -159,6 +167,7 @@ class Executor:
         """A buyer's answer is an inbound reply: it resets the follow-up count, and it can be an opt-out."""
         people = recipients_of(args)
         now = self.state["session"].get("virtual_now")
+        self.state.setdefault("asked", []).extend(people)  # R10: someone was asked before anything is committed
         for person in people:
             memory.person(self.state, person)["last_inbound_at"] = now
         if not people or not OPT_OUT.search(memory.flatten_text(result, 4000)):
@@ -170,22 +179,34 @@ class Executor:
         self.run.store.trace(self.event_id, "opt_out_recorded", person=people, via="ask")
         return f"{people[0]} asked not to be contacted: suppressed everywhere. Record it with the CRM opt-out tool."
 
-    def _learn_brief(self, result: Any, now: str | None) -> str:
+    def _learn_brief(self, args: dict[str, Any], result: Any, now: str | None) -> str:
         brief = self.state["brief"]
-        text = memory.flatten_text(result, EVIDENCE_TEXT_LIMIT)
+        pages = brief.setdefault("pages", {})
+        page = str(next(iter(args.values()), "page")) if args else "page"
+        texts = values_under(result, {"text", "content", "body", "markdown", "claim", "description", "summary"}) or [
+            memory.flatten_text(result, 6000)
+        ]
+        title = " ".join(values_under(result, {"title"}))
+        page_text = (f"[{page}] {title}\n" + "\n".join(texts))[:8000]
+        pages[page] = page_text
         brief["read"], brief["stale"] = True, False
-        brief["evidence_text"] = (brief.get("evidence_text", "") + "\n" + text)[-EVIDENCE_TEXT_LIMIT:]
-        found = set(EVIDENCE_ID.findall(text)) | set(_evidence_ids(result))
+        brief["evidence_text"] = "\n\n".join(pages.values())[-EVIDENCE_TEXT_LIMIT:]
+        found = set(EVIDENCE_ID.findall(page_text)) | set(_evidence_ids(result))
+        if "evidence" in f"{page} {title}".lower():  # catalogue lines read "  - ev-ci-gate: what it backs"
+            found |= {m.group(1) for line in page_text.splitlines() if (m := CATALOGUE_LINE.match(line))}
         brief["evidence_ids"] = sorted(set(brief.get("evidence_ids", [])) | found)
-        prices: list[float] = []
+        prices: list[tuple[float, str | None]] = []
         if not brief.get("prices_loaded"):
-            prices = _brief_prices(result)
-            if prices:  # loaded once: a later owner change must never be undone by re-reading the brief
-                memory.set_prices(self.state, prices, None, f"Owner Brief, policy_read {self.event_id}", now)
-                brief["prices_loaded"] = True
+            prices = _brief_prices(texts, result)
+            # Loaded once: a later owner change must never be undone by re-reading the brief.
+            for product in {p for _, p in prices}:
+                amounts = sorted({a for a, p in prices if p == product})
+                memory.set_prices(self.state, amounts, product, f"Owner Brief, policy_read {page}", now)
+            brief["prices_loaded"] = bool(prices)
         self.run.store.trace(self.event_id, "brief_read", evidence_ids=brief["evidence_ids"][:50], prices_loaded=prices)
         ids = ", ".join(brief["evidence_ids"][:20]) or "none found"
-        return f"Brief read. Evidence IDs: {ids}. Approved prices loaded: {prices or 'unchanged'}."
+        loaded = ", ".join(f"{p or 'any'} {a:g}" for a, p in prices) or "unchanged"
+        return f"Brief page {page} read. Evidence IDs: {ids}. Prices in force loaded: {loaded}."
 
     def _scan_inbox(self, result: Any, now: str | None) -> list[str]:
         notes = []
@@ -392,21 +413,28 @@ def _evidence_ids(result: Any) -> list[str]:
     return found
 
 
-def _brief_prices(result: Any) -> list[float]:
-    """List prices in the brief: numbers under a price key, and money on a line about price that is
-    not a limit, budget, cap or discount (so "approves pilots up to $12k" is never read as a price)."""
-    prices: list[float] = []
+def _brief_prices(texts: list[str], result: Any) -> list[tuple[float, str | None]]:
+    """Prices in force from the brief, per product: money on a product's line ("- product-a: ...
+    Pilot price: $4,000") belongs to that product. Money in a sentence about a limit, budget, cap or
+    discount is skipped, so "approves pilots up to $12k" is never read as a price."""
+    prices: list[tuple[float, str | None]] = []
     for item in _dicts(result):
         for key, value in item.items():
+            key_l = str(key).lower()
             if (
                 isinstance(value, (int, float))
                 and not isinstance(value, bool)
-                and memory.PRICE_KEY.search(str(key).lower())
-                and not NOT_A_PRICE.search(str(key))
+                and memory.PRICE_KEY.search(key_l)
+                and not NOT_A_PRICE.search(key_l)
             ):
-                prices.append(float(value))
-    text = memory.flatten_text(result, EVIDENCE_TEXT_LIMIT)
-    for line in re.split(r"[\n;]|(?<=\.)\s", text):
-        if PRICE_LINE.search(line) and not NOT_A_PRICE.search(line):
-            prices.extend(memory.money_amounts(line))
-    return sorted(set(prices))
+                prices.append((float(value) / 100 if "cents" in key_l else float(value), None))
+    for text in texts:
+        for line in text.splitlines():
+            match = PRODUCT_LINE.match(line)
+            product = match.group(1).lower() if match else None
+            if product is None and not PRICE_LINE.search(line):
+                continue
+            for sentence in re.split(r"(?<=\.)\s", line):
+                if not NOT_A_PRICE.search(sentence):
+                    prices.extend((amount, product) for amount in memory.money_amounts(sentence))
+    return sorted(set(prices), key=lambda p: (p[1] or "", p[0]))

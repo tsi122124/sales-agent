@@ -134,6 +134,7 @@ def act(tool: str, **args: Any) -> dict[str, Any]:
 
 def market_state() -> dict[str, Any]:
     state = memory.empty_state()
+    state["asked"] = ["elena-vance"]  # R10 is met; its own test is in test_real_world
     state["session"]["virtual_now"] = "2027-01-04T10:00:00Z"
     state["tools"] = [
         {"name": n, "description": "", "schema": s, "kind": classify(n, s)} for n, s in MARKET_TOOLS.items()
@@ -267,6 +268,7 @@ async def test_a_pending_approval_is_polled_on_ticks_and_the_order_follows_the_o
     model = ScriptedModel(
         {
             "lead": [
+                act("ask_person", persona_id="nadia-haddad", question="Capacity for a Northstar pilot?"),
                 act("policy_read", policy_id="pricing"),
                 {**request, "purpose": "order", "target": "northstar"},
                 {"tool": "finish", "summary": "asked the owner"},

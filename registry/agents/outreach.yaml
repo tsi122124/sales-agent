@@ -10,6 +10,6 @@ instructions: |
   Never offer a discount. If the policy refuses a send, read the reason and fix the message or stop.
   Finish with what you sent.
 context:
-  sources: [rules, owner_brief, products, prospect_memory, commitments, owner_notes, event, tools]
-  max_chars: 11000
+  sources: [rules, owner_brief, world_view, products, prospect_memory, commitments, owner_notes, event, tools]
+  max_chars: 15000
   keeps_out: [other prospects' records]

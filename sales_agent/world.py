@@ -63,6 +63,69 @@ class ToolInfo:
         return {"name": self.name, "kind": self.kind, "description": self.description[:limit], "args": args}
 
 
+JSON_TYPES: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "array": (list,),
+    "object": (dict,),
+    "null": (type(None),),
+}
+
+
+def arg_spec(spec: Any) -> str:
+    """One argument as an agent sees it: its type, allowed values, pattern and units."""
+    if not isinstance(spec, dict):
+        return ""
+    options = spec.get("anyOf") or [spec]
+    types = [str(o.get("type")) for o in options if isinstance(o, dict) and o.get("type")]
+    text = " or ".join(t for t in types if t != "null") or "any"
+    if "null" in types:
+        text += " (optional)"
+    for option in options:
+        if isinstance(option, dict):
+            if option.get("enum"):
+                text += f" one of {option['enum']}"
+            if option.get("pattern"):
+                text += f" matching {option['pattern']}"
+    if spec.get("description"):
+        text += f": {str(spec['description'])[:120]}"
+    return text
+
+
+def check_args(schema: dict[str, Any], args: dict[str, Any]) -> list[str]:
+    """What is wrong with the arguments against the tool's input schema, before the world sees them.
+    The world only says "check arguments", so the exact reason is given back to the model here."""
+    props = schema.get("properties", {}) if isinstance(schema, dict) else {}
+    problems = [
+        f"{name} is required" for name in schema.get("required") or [] if name != WRITE_MARKER and name not in args
+    ]
+    for name, value in args.items():
+        spec = props.get(name)
+        if not isinstance(spec, dict):
+            if props and name != WRITE_MARKER:
+                problems.append(f"{name} is not an argument of this tool")
+            continue
+        options = [o for o in (spec.get("anyOf") or [spec]) if isinstance(o, dict)]
+        allowed = [o for o in options if "type" in o]
+        if allowed and not any(_is_type(value, str(o["type"])) for o in allowed):
+            wanted = " or ".join(str(o["type"]) for o in allowed)
+            problems.append(f"{name} must be {wanted}, not {type(value).__name__}")
+        enums = [o["enum"] for o in options if o.get("enum")]
+        if enums and value is not None and not any(value in e for e in enums):
+            problems.append(f"{name} must be one of {enums[0]}")
+    return problems
+
+
+def _is_type(value: Any, wanted: str) -> bool:
+    if wanted in ("integer", "number") and isinstance(value, bool):
+        return False
+    if wanted == "integer" and isinstance(value, float):
+        return value.is_integer()
+    return isinstance(value, JSON_TYPES.get(wanted, (object,)))
+
+
 def classify(name: str, schema: dict[str, Any]) -> str:
     lowered = name.lower()
     props = schema.get("properties", {}) if isinstance(schema, dict) else {}

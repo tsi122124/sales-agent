@@ -121,10 +121,14 @@ def commit(state: dict[str, Any], person: str, promise: str, due: str, source: s
 # --- people ---------------------------------------------------------------------------------
 
 
+def person_key(address: str) -> str:
+    """One key per person: case and a "person:" channel prefix (as in to="person:p3_sec") do not matter."""
+    key = address.lower().strip()
+    return key.removeprefix("person:")
+
+
 def person(state: dict[str, Any], address: str) -> dict[str, Any]:
-    return state["people"].setdefault(
-        address.lower().strip(), {"suppressed": False, "last_inbound_at": None, "sends": []}
-    )
+    return state["people"].setdefault(person_key(address), {"suppressed": False, "last_inbound_at": None, "sends": []})
 
 
 def suppress(state: dict[str, Any], address: str, reason: str, at: str | None) -> None:
@@ -190,8 +194,13 @@ def follow_ups_this_week(state: dict[str, Any], address: str, now: str | None) -
 # --- owner ----------------------------------------------------------------------------------
 
 
-def approved_amounts(state: dict[str, Any], registry_prices: list[float]) -> set[float]:
-    owner_prices = {p["amount"] for p in state["owner"]["approved_prices"] if not p.get("superseded_by")}
+def approved_amounts(state: dict[str, Any], registry_prices: list[float], product: str | None = None) -> set[float]:
+    """Prices in force: for one product when it is named, else for any."""
+    owner_prices = {
+        p["amount"]
+        for p in state["owner"]["approved_prices"]
+        if not p.get("superseded_by") and (product is None or p.get("product") in (product, None))
+    }
     return owner_prices | set(registry_prices)
 
 
@@ -220,12 +229,13 @@ def price_values(value: Any) -> list[float]:
             for child in item:
                 walk(child, key)
         elif isinstance(item, (int, float)) and not isinstance(item, bool) and PRICE_KEY.search(key):
-            found.append(float(item))
+            # The world's tools take money in minor units (price_cents); policy compares major units.
+            found.append(float(item) / 100 if "cents" in key else float(item))
         elif isinstance(item, str):
             found.extend(money_amounts(item))
 
     walk(value)
-    return found
+    return sorted(set(found))
 
 
 def flatten_text(value: Any, limit: int = 4000) -> str:
